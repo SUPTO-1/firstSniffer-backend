@@ -62,6 +62,12 @@ const SettingsSchema = new Schema<ISettings>(
     featuredCount: { type: Number, default: 8, min: 1, max: 50 },
     newArrivalCount: { type: Number, default: 8, min: 1, max: 50 },
     bestSellerCount: { type: Number, default: 8, min: 1, max: 50 },
+    // Top-rated and combo rails. These previously had no admin control at
+    // all — the storefront hardcoded a limit for top-rated products and
+    // rendered every combo. Both are now first-class settings so the
+    // landing page never decides its own product count.
+    topRatedCount: { type: Number, default: 7, min: 1, max: 50 },
+    comboCount: { type: Number, default: 4, min: 1, max: 50 },
 
     /* ---------- Homepage banner (hero) ---------- */
     heroImage: {

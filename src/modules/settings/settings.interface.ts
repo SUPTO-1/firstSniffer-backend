@@ -42,6 +42,8 @@ export interface ISettings {
   featuredCount: number;
   newArrivalCount: number;
   bestSellerCount: number;
+  topRatedCount: number;
+  comboCount: number;
 
   /* Homepage banner (hero) */
   heroImage: IMediaRef;
@@ -123,6 +125,8 @@ export interface PublicSettings {
     featuredCount: number;
     newArrivalCount: number;
     bestSellerCount: number;
+    topRatedCount: number;
+    comboCount: number;
     heroImage: IMediaRef;
     discountImage: IMediaRef;
     discountEnabled: boolean;
@@ -171,6 +175,8 @@ export interface PublicSettings {
   featuredCount: number;
   newArrivalCount: number;
   bestSellerCount: number;
+  topRatedCount: number;
+  comboCount: number;
 
   /* Homepage banners — flat aliases */
   heroImage: IMediaRef;

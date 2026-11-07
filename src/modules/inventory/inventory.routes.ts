@@ -37,7 +37,7 @@ router.get(
 );
 
 router.get(
-  '/stock/:productId',
+  '/stock/:id',
   validate(productStockParamSchema, 'params'),
   stockController.getProductStock
 );
@@ -47,13 +47,13 @@ router.get(
  * ------------------------------------------------------------------ */
 
 router.get(
-  '/settings/:productId',
+  '/settings/:id',
   validate(productSettingsParamSchema, 'params'),
   stockController.getProductStock
 );
 
 router.patch(
-  '/settings/:productId',
+  '/settings/:id',
   validate(productSettingsParamSchema, 'params'),
   validate(updateInventorySettingsSchema),
   stockController.updateProductStock

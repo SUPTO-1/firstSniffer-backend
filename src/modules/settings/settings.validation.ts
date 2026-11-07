@@ -63,6 +63,8 @@ export const updateSettingsSchema = z
     featuredCount: z.coerce.number().int().min(1).max(50).optional(),
     newArrivalCount: z.coerce.number().int().min(1).max(50).optional(),
     bestSellerCount: z.coerce.number().int().min(1).max(50).optional(),
+    topRatedCount: z.coerce.number().int().min(1).max(50).optional(),
+    comboCount: z.coerce.number().int().min(1).max(50).optional(),
 
     /* Homepage banners */
     heroImage: z

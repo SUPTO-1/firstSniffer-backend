@@ -14,7 +14,7 @@ export const listProductStock = asyncHandler(
 
 export const getProductStock = asyncHandler(
   async (req: Request, res: Response) => {
-    const data = await service.getInventorySettings(req.params.productId);
+    const data = await service.getInventorySettings(req.params.id);
     return sendResponse(res, { message: 'Product stock fetched', data });
   }
 );
@@ -22,7 +22,7 @@ export const getProductStock = asyncHandler(
 export const updateProductStock = asyncHandler(
   async (req: Request, res: Response) => {
     const data = await service.updateInventorySettings(
-      req.params.productId,
+      req.params.id,
       req.body
     );
     return sendResponse(res, { message: 'Product stock updated', data });

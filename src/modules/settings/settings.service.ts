@@ -27,6 +27,8 @@ const WRITABLE_SETTINGS_KEYS = [
   'featuredCount',
   'newArrivalCount',
   'bestSellerCount',
+  'topRatedCount',
+  'comboCount',
   'discountEnabled',
   'discountCtaHref',
   'discountEyebrow',
@@ -70,6 +72,12 @@ export function toPublicSettings(doc: unknown): PublicSettings {
   const featuredCount = (raw.featuredCount as number) ?? 8;
   const newArrivalCount = (raw.newArrivalCount as number) ?? 8;
   const bestSellerCount = (raw.bestSellerCount as number) ?? 8;
+  /* These two defaults mirror the Mongoose schema's defaults, so a
+   * settings document written before these fields existed still produces a
+   * sensible, non-zero count through the public API instead of an
+   * undefined one the storefront would have to guess at. */
+  const topRatedCount = (raw.topRatedCount as number) ?? 7;
+  const comboCount = (raw.comboCount as number) ?? 4;
   const heroImage = toMediaRef(raw.heroImage);
   const discountImage = toMediaRef(raw.discountImage);
   const discountEnabled = (raw.discountEnabled as boolean) ?? true;
@@ -136,6 +144,8 @@ export function toPublicSettings(doc: unknown): PublicSettings {
       featuredCount,
       newArrivalCount,
       bestSellerCount,
+      topRatedCount,
+      comboCount,
       heroImage,
       discountImage,
       discountEnabled,
@@ -174,6 +184,8 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     featuredCount,
     newArrivalCount,
     bestSellerCount,
+    topRatedCount,
+    comboCount,
     heroImage,
     discountImage,
     discountEnabled,
