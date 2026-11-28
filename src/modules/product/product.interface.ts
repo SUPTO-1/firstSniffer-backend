@@ -36,6 +36,26 @@ export interface IProductNotes {
   base: Types.ObjectId[];
 }
 
+/**
+ * A single question-and-answer pair on a product.
+ *
+ * Embedded on the product rather than a separate collection — an FAQ only
+ * makes sense next to the product it describes.
+ */
+export interface IProductFaq {
+  question: string;
+  answer: string;
+}
+
+/**
+ * The hard cap on a product's FAQ list.
+ *
+ * Three is the point at which the FAQ block stays a short, scannable
+ * aside instead of a wall of copy. Enforced by Zod, by the Mongoose schema
+ * validator and by the service normaliser.
+ */
+export const MAX_PRODUCT_FAQS = 3;
+
 export interface IProduct {
   name: string;
   slug: string;
@@ -46,6 +66,8 @@ export interface IProduct {
   genres: Types.ObjectId[];
   description: string;
   notes: IProductNotes;
+  /** The product's own FAQ list — at most `MAX_PRODUCT_FAQS` entries. */
+  faqs: IProductFaq[];
   gender: 'masculine' | 'feminine' | 'unisex';
   seasons: Types.ObjectId[];
   occasions: Types.ObjectId[];
@@ -88,6 +110,8 @@ export interface PublicProduct {
   genres: PublicGenre[];
   description: string;
   notes: { top: PublicNote[]; middle: PublicNote[]; base: PublicNote[] };
+  /** The product's own FAQ list. Empty when the seller added none. */
+  faqs: IProductFaq[];
   gender: IProduct['gender'];
   seasons: PublicSeason[];
   occasions: PublicOccasion[];

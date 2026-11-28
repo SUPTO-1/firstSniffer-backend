@@ -58,6 +58,36 @@ const SettingsSchema = new Schema<ISettings>(
       maxlength: 12,
     },
 
+    /* ---------- Advance payment (store-wide) ---------- */
+    /**
+     * Whether customers must pay part of the order up front.
+     *
+     * This is a STORE-WIDE rule: it applies to EVERY payment method
+     * (bKash, Nagad, Rocket, bank transfer and Cash on Delivery alike).
+     * It used to live on each payment method, which meant the admin had
+     * to repeat the same rule on every row — one place is easier to
+     * reason about and impossible to get out of sync.
+     *
+     * The authoritative amount is computed and FROZEN onto each order at
+     * creation time (see `Order.paymentSnapshot`), so later edits to this
+     * setting never change what an existing customer owes.
+     */
+    advancePaymentRequired: { type: Boolean, default: false },
+
+    /**
+     * The percentage of the order total that must be paid up front.
+     *
+     * Only meaningful when `advancePaymentRequired` is `true`. 100 means
+     * the customer pays everything up front and nothing is due on
+     * delivery.
+     */
+    advancePaymentPercent: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+
     /* ---------- Homepage widget counts ---------- */
     featuredCount: { type: Number, default: 8, min: 1, max: 50 },
     newArrivalCount: { type: Number, default: 8, min: 1, max: 50 },

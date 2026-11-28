@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_PRODUCT_FAQS } from './product.interface';
 import {
   fileIdLike,
   idParamSchema,
@@ -43,6 +44,31 @@ const performanceSchema = z.object({
     .default('moderate'),
 });
 
+/**
+ * One question-and-answer pair on a product.
+ *
+ * A row with a question but no answer is rejected rather than silently
+ * dropped — the seller should know their row is half finished instead of
+ * discovering it as a missing accordion on the storefront.
+ */
+const faqSchema = z.object({
+  question: z.string().trim().min(3, 'Question must be at least 3 characters').max(200, 'Question is too long'),
+  answer: z.string().trim().min(3, 'Answer must be at least 3 characters').max(1200, 'Answer is too long'),
+});
+
+/**
+ * The product's FAQ list — at most three pairs.
+ *
+ * The cap is a product rule, so it is enforced at the API edge. The admin
+ * UI prevents a fourth row from being added at all; this is the backstop
+ * for anything that reaches the API by another route.
+ */
+const faqListSchema = z
+  .array(faqSchema)
+  .max(MAX_PRODUCT_FAQS, `A product can have at most ${MAX_PRODUCT_FAQS} FAQs`)
+  .optional()
+  .default([]);
+
 const baseFields = {
   name: z.string().trim().min(2).max(120),
   slug: slugLike.optional(),
@@ -50,6 +76,7 @@ const baseFields = {
   brand: objectId,
   genres: z.array(objectId).optional().default([]),
   notes: notesBlockSchema.optional(),
+  faqs: faqListSchema,
   gender: z.enum(['masculine', 'feminine', 'unisex']).optional().default('unisex'),
   seasons: z.array(objectId).optional().default([]),
   occasions: z.array(objectId).optional().default([]),
@@ -79,6 +106,7 @@ const updateFields = {
   brand: objectId.optional(),
   genres: z.array(objectId).optional(),
   notes: notesBlockSchema.optional(),
+  faqs: faqListSchema,
   gender: z.enum(['masculine', 'feminine', 'unisex']).optional(),
   seasons: z.array(objectId).optional(),
   occasions: z.array(objectId).optional(),

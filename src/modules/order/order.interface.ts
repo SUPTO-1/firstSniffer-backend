@@ -188,6 +188,13 @@ export interface IOrder {
    */
   paymentSnapshot?: IPaymentSnapshot;
   /**
+   * A per-order advance percentage set by an admin, deviating from the
+   * store-wide rule for this order only.
+   *
+   * `null` / absent means "no override — the global rule applies".
+   */
+  advancePaymentPercentOverride?: number | null;
+  /**
    * When the order confirmation email was sent.
    *
    * Claimed ATOMICALLY before the send so a duplicate trigger (a retried
@@ -205,6 +212,33 @@ export interface IOrder {
    * confirmation.
    */
   confirmationEmailError?: string | null;
+  /**
+   * Per-status email delivery state.
+   *
+   * `sentAt` is the atomic CLAIM: it is taken before the email goes
+   * out and released again if the provider rejects it, so a status can
+   * never produce two emails and a failure never becomes permanent.
+   *
+   * Only the statuses that actually notify the customer have an entry.
+   */
+  statusEmails?: {
+    shipped?: { sentAt?: Date | null; error?: string | null } | null;
+    cancelled?: { sentAt?: Date | null; error?: string | null } | null;
+  } | null;
+  /**
+   * WHEN the order reached each status.
+   *
+   * `placedAt` is the "pending" step's time (written at creation).
+   * The remaining fields are stamped atomically alongside `orderStatus`
+   * on the transition that reached them.
+   */
+  placedAt?: Date | null;
+  confirmedAt?: Date | null;
+  processingAt?: Date | null;
+  shippedAt?: Date | null;
+  deliveredAt?: Date | null;
+  cancelledAt?: Date | null;
+  returnedAt?: Date | null;
   inventoryReversed?: boolean;
   /** Client idempotency key — unique, sparse. */
   idempotencyKey?: string | null;
@@ -299,15 +333,55 @@ export interface PublicOrder {
    */
   paymentSnapshot?: IPaymentSnapshot | null;
   /**
+   * A per-order advance percentage set by an admin. Admin-only — the
+   * order detail dialog shows it as a "custom advance" badge.
+   */
+  advancePaymentPercentOverride?: number | null;
+  /**
    * Whether the confirmation email was delivered, and why not if it
    * failed. Admin-only — surfaced in the order detail dialog so the
    * dashboard can show "confirmation email failed" and offer a resend.
    */
   confirmationEmailSentAt?: Date | null;
   confirmationEmailError?: string | null;
+  /**
+   * Per-status email delivery state. Admin-only — surfaced in the
+   * order detail dialog so the dashboard can show whether the dispatch
+   * and cancellation notices actually went out.
+   */
+  statusEmails?: {
+    shipped?: { sentAt?: string | null; error?: string | null };
+    cancelled?: { sentAt?: string | null; error?: string | null };
+  } | null;
+  /**
+   * The per-status timestamps, surfaced so the storefront can show the
+   * customer WHEN each step of their order happened.
+   *
+   * `placedAt` falls back to `createdAt` for orders created before the
+   * field existed, so the first step is never blank for a legacy order.
+   */
+  statusTimestamps?: {
+    placedAt?: string | null;
+    confirmedAt?: string | null;
+    processingAt?: string | null;
+    shippedAt?: string | null;
+    deliveredAt?: string | null;
+    cancelledAt?: string | null;
+    returnedAt?: string | null;
+  };
   inventoryReversed?: boolean;
   paidAmount: number;
   createdBy: { id: string; name: string };
+  /**
+   * The order lines this customer has ALREADY reviewed, as
+   * `"<productId>:<size>"` keys.
+   *
+   * Populated ONLY on the customer's own orders feed (`GET /users/me/orders`)
+   * — the storefront uses it to decide where to show a "Write a review"
+   * button. The admin order view never needs it, so it is left undefined
+   * there rather than queried.
+   */
+  reviewedItemKeys?: string[];
   createdAt?: string;
   updatedAt?: string;
 }

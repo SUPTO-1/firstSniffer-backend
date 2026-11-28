@@ -6,6 +6,7 @@ import { Order } from '../modules/order/order.model';
 import { User } from '../modules/user/user.model';
 import { InventoryBatch } from '../modules/inventory/inventoryBatch.model';
 import { PaymentMethod } from '../modules/paymentMethod/paymentMethod.model';
+import { updateSettings } from '../modules/settings/settings.service';
 import { createOrder } from '../modules/order/order.service';
 import type { OrderDoc } from '../modules/order/order.interface';
 import {
@@ -159,10 +160,14 @@ beforeEach(async () => {
     instructions: ['Send to the personal number', 'Share the TrxID'],
     displayOrder: 0,
     isActive: true,
+  });
+  METHOD_ID = String(method._id);
+
+  /* The advance rule is STORE-WIDE — one setting for every method. */
+  await updateSettings({
     advancePaymentRequired: true,
     advancePaymentPercent: 30,
   });
-  METHOD_ID = String(method._id);
 });
 
 /**
@@ -682,7 +687,7 @@ describe('The confirmation carries the order details', () => {
  * ================================================================== */
 
 describe('The email uses the SNAPSHOT, not the live config', () => {
-  it('keeps the ORIGINAL advance terms after the admin edits the method', async () => {
+  it('keeps the ORIGINAL advance terms after the admin edits the global rule', async () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
@@ -691,10 +696,10 @@ describe('The email uses the SNAPSHOT, not the live config', () => {
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
 
-    await PaymentMethod.updateOne(
-      { _id: METHOD_ID },
-      { $set: { advancePaymentPercent: 50 } }
-    ).exec();
+    await updateSettings({
+      advancePaymentRequired: true,
+      advancePaymentPercent: 50,
+    });
 
     const payload = buildOrderEmailPayload(
       (await loadExistingOrder(order.id))

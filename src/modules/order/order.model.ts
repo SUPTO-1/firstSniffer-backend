@@ -241,6 +241,32 @@ const OrderSchema = new Schema<OrderDoc>(
       index: true,
     },
 
+    /**
+     * WHEN the order reached each status.
+     *
+     * A FIXED FIELD PER STATUS (rather than a `statusHistory` array) so
+     * the storefront can read the time for a given step with one
+     * predictable key — `confirmedAt` is always "when it was confirmed",
+     * never "the third entry of an array whose shape depends on how
+     * many times the order bounced around".
+     *
+     * `placedAt` is the "pending" step's time — written at creation,
+     * because "pending" is not a transition anybody performs; it is
+     * simply where every order starts.
+     *
+     * The remaining fields are stamped in the SAME `findOneAndUpdate`
+     * that moves `orderStatus`, so the status and its time can never
+     * disagree: there is no instant where an order says "shipped" but
+     * records no time.
+     */
+    placedAt: { type: Date, default: null },
+    confirmedAt: { type: Date, default: null },
+    processingAt: { type: Date, default: null },
+    shippedAt: { type: Date, default: null },
+    deliveredAt: { type: Date, default: null },
+    cancelledAt: { type: Date, default: null },
+    returnedAt: { type: Date, default: null },
+
     shippingAddress: { type: ShippingAddressSchema, required: true },
     notes: { type: String, default: '', trim: true, maxlength: 1000 },
 
@@ -260,9 +286,28 @@ const OrderSchema = new Schema<OrderDoc>(
      *
      * Authoritative for the confirmation email, the admin order detail
      * dialog, and payment verification — so a later change to the
-     * PaymentMethod config never rewrites an existing order's terms.
+     * store-wide advance rule never rewrites an existing order's terms.
      */
     paymentSnapshot: { type: PaymentSnapshotSchema, default: undefined },
+
+    /**
+     * A per-order advance percentage, set by an admin to deviate from
+     * the store-wide rule for THIS order only.
+     *
+     * `null` (the default) means "no override — use the global rule".
+     * `0` means the admin explicitly waived the advance for this order.
+     *
+     * The override lives OUTSIDE the snapshot on purpose: the snapshot is
+     * the frozen record of what the customer agreed to, so an admin
+     * adjustment is recorded as a separate, visible fact rather than
+     * silently rewriting history.
+     */
+    advancePaymentPercentOverride: {
+      type: Number,
+      default: null,
+      min: 0,
+      max: 100,
+    },
 
     /**
      * When the confirmation email was sent.
@@ -291,6 +336,60 @@ const OrderSchema = new Schema<OrderDoc>(
      * confirmation is still outstanding.
      */
     confirmationEmailError: { type: String, default: null },
+
+    /**
+     * The per-status email delivery state.
+     *
+     * A fixed pair of fields per NOTIFIED status: `sentAt` is when the
+     * email went out, `error` is why it did not.
+     *
+     * `sentAt` is an ATOMIC CLAIM. It is taken before the email goes
+     * out, so a retried request or a concurrent trigger cannot deliver
+     * twice — and it is RELEASED again if the provider rejects the
+     * message, so a transient outage (quota exhaustion, a network
+     * blip) never permanently marks an order as "notified" and never
+     * blocks a retry.
+     *
+     * Only statuses that actually notify the customer have an entry
+     * here. `returned` is deliberately absent: a return is a
+     * post-delivery event the customer initiates, and the shop only
+     * notifies on dispatch and on cancellation.
+     *
+     * The nested sub-documents use `{ _id: false }` so
+     * `statusEmails.shipped.sentAt` is a real dotted path in MongoDB
+     * and can be used as an atomic claim filter.
+     */
+    statusEmails: {
+      type: new Schema(
+        {
+          shipped: {
+            type: new Schema(
+              {
+                sentAt: { type: Date, default: null },
+                error: { type: String, default: null },
+              },
+              { _id: false }
+            ),
+            default: () => ({ sentAt: null, error: null }),
+          },
+          cancelled: {
+            type: new Schema(
+              {
+                sentAt: { type: Date, default: null },
+                error: { type: String, default: null },
+              },
+              { _id: false }
+            ),
+            default: () => ({ sentAt: null, error: null }),
+          },
+        },
+        { _id: false }
+      ),
+      default: () => ({
+        shipped: { sentAt: null, error: null },
+        cancelled: { sentAt: null, error: null },
+      }),
+    },
 
     /** Set true the first time inventory is reversed for this order. */
     inventoryReversed: { type: Boolean, default: false },

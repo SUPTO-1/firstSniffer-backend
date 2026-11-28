@@ -59,6 +59,10 @@ export const updateSettingsSchema = z
     orderNumberPrefix: prefixLike.optional(),
     invoicePrefix: prefixLike.optional(),
 
+    /* Advance payment — store-wide, applies to every payment method */
+    advancePaymentRequired: z.coerce.boolean().optional(),
+    advancePaymentPercent: z.coerce.number().min(0).max(100).optional(),
+
     /* Homepage widget counts */
     featuredCount: z.coerce.number().int().min(1).max(50).optional(),
     newArrivalCount: z.coerce.number().int().min(1).max(50).optional(),
@@ -108,4 +112,22 @@ export const updateSettingsSchema = z
     /* Footer content */
     footerBlurb: z.string().trim().min(1).max(400).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    /**
+     * The advance invariant.
+     *
+     * The store cannot require an advance of 0% — the toggle would say
+     * money is due up front while the percentage says none is. The
+     * backend service enforces the same rule against the MERGED result,
+     * so this is the first of two layers rather than the only one.
+     */
+    if (data.advancePaymentRequired === true && data.advancePaymentPercent === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['advancePaymentPercent'],
+        message:
+          'Advance payment percentage must be greater than 0 when advance payment is enabled',
+      });
+    }
+  });

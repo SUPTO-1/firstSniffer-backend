@@ -1,6 +1,7 @@
 import mongoose, { Schema, type Model } from 'mongoose';
 import { generateUniqueSlug } from '../../utils/slugify';
-import type { IProduct, ProductDoc } from './product.interface';
+import type { IProduct, IProductFaq, ProductDoc } from './product.interface';
+import { MAX_PRODUCT_FAQS } from './product.interface';
 
 /**
  * Product — first cross-collection module (references Brand + 7 others).
@@ -76,6 +77,63 @@ const ProductNotesSchema = new Schema(
   { _id: false }
 );
 
+/**
+ * A single question-and-answer pair shown on the product's FAQ block.
+ *
+ * Embedded on the product rather than a separate collection: an FAQ only
+ * ever makes sense in the context of the product it belongs to, it is
+ * written and edited together with the product, and it has no life outside
+ * it. A separate collection would mean an extra admin screen, an extra
+ * public endpoint and a join, for no benefit.
+ */
+const ProductFaqSchema = new Schema(
+  {
+    question: {
+      type: String,
+      required: true,
+      trim: true,
+      minlength: [3, 'Question must be at least 3 characters'],
+      maxlength: [200, 'Question is too long'],
+    },
+    answer: {
+      type: String,
+      required: true,
+      trim: true,
+      minlength: [3, 'Answer must be at least 3 characters'],
+      maxlength: [1200, 'Answer is too long'],
+    },
+  },
+  { _id: false }
+);
+
+/**
+ * The product's FAQ list — AT MOST THREE entries.
+ *
+ * The cap is deliberate. A long FAQ list is a page of small print that
+ * nobody reads; the questions that genuinely matter for a fragrance can be
+ * counted on one hand. Three is enough to cover "how do I use it", "how
+ * long does it last" and "what if I don't like it" without burying the
+ * product itself.
+ *
+ * The limit is enforced in three places, and all three matter:
+ *   1. Zod validation (`product.validation.ts`) — rejects a bad payload.
+ *   2. This schema validator — rejects a write that bypassed Zod.
+ *   3. The service normaliser — trims an over-long list to the first three
+ *      rather than dropping the whole save.
+ *
+ * Declared as a plain array (not a nested `Schema`) so the typed
+ * `Schema<ProductDoc>` inference keeps working — a `Schema` wrapper loses
+ * the element type and collapses every field on the model to `unknown`.
+ */
+const faqListDefinition = {
+  type: [ProductFaqSchema],
+  default: [] as IProductFaq[],
+  validate: {
+    validator: (arr: unknown[]) => Array.isArray(arr) && arr.length <= MAX_PRODUCT_FAQS,
+    message: `A product can have at most ${MAX_PRODUCT_FAQS} FAQs`,
+  },
+};
+
 const ProductSchema = new Schema<ProductDoc>(
   {
     name: {
@@ -107,6 +165,12 @@ const ProductSchema = new Schema<ProductDoc>(
       default: '',
     },
     notes: { type: ProductNotesSchema, default: () => ({}) },
+    /**
+     * The product's own FAQ list — at most 3 question/answer pairs.
+     * Empty by default; a product with no FAQs simply renders no FAQ
+     * block on the storefront.
+     */
+    faqs: faqListDefinition,
     gender: {
       type: String,
       enum: ['masculine', 'feminine', 'unisex'],
