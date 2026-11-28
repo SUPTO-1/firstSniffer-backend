@@ -1,0 +1,54 @@
+name: Deploy backend
+
+# Three ways in, so nothing slips through:
+#   - push to main            -> deploy whatever landed
+#   - a merged PR             -> deploy, with the logs visible on the PR itself
+#   - manual dispatch button  -> re-run a deploy by hand
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    # A closed PR only counts when it was actually merged, not closed.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Deploy
+        run: |
+          ssh -i ~/.ssh/id_deploy \
+              "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" 'bash -s' << 'REMOTE'
+          set -euo pipefail
+
+          cd /opt/firstsniffer/backend
+
+          # The deploy key is authorised for writing, but `git pull` needs the
+          # branch to actually exist on the remote.
+          git pull --ff-only origin main
+
+          # A full install: `npm run build` is `tsc`, and TypeScript is a
+          # devDependency. `--omit=dev` would strip it and break the build.
+          npm ci
+          npm run build
+
+          systemctl restart firstsniffer-backend
+          systemctl is-active --quiet firstsniffer-backend
+
+          echo "Backend deployed at $(date -u)"
+          REMOTE
