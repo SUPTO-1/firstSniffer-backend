@@ -71,10 +71,3 @@ export const restockInventoryBatch = asyncHandler(
     return sendResponse(res, { message: 'Inventory batch restocked', data });
   }
 );
-
-export const getProductStock = asyncHandler(
-  async (req: Request, res: Response) => {
-    const data = await service.getProductStock(req.params.productId);
-    return sendResponse(res, { message: 'Product stock fetched', data });
-  }
-);

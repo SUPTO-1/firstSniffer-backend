@@ -13,14 +13,11 @@ import {
   orderIdParamSchema,
   orderPaymentBodySchema,
   orderReviewBodySchema,
+  updateOrderDetailsSchema,
   updateOrderPaymentStatusSchema,
   updateOrderStatusSchema,
 } from './order.validation';
 import { ApiError } from '../../utils/ApiError';
-
-// Note: a generic PUT /:id was intentionally omitted from the public route
-// surface — order-edit from the admin panel goes through the dedicated
-// updateDetails service (used by future Edit dialog when status='pending').
 
 const router = Router();
 
@@ -144,6 +141,21 @@ router.get(
   adminOnly,
   validate(orderIdParamSchema, 'params'),
   controller.getOrder
+);
+/**
+ * Admin edit of an order's details — shipping address, notes, payment
+ * method and the per-order advance override.
+ *
+ * Changing the payment method REBUILDS the order's frozen payment
+ * snapshot, so the account details and the advance terms always describe
+ * the same method.
+ */
+router.patch(
+  '/:id',
+  adminOnly,
+  validate(orderIdParamSchema, 'params'),
+  validate(updateOrderDetailsSchema),
+  controller.updateDetails
 );
 router.patch(
   '/:id/status',

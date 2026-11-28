@@ -6,17 +6,19 @@ import { Order } from '../modules/order/order.model';
 import { User } from '../modules/user/user.model';
 import { InventoryBatch } from '../modules/inventory/inventoryBatch.model';
 import { PaymentMethod } from '../modules/paymentMethod/paymentMethod.model';
+import { Settings } from '../modules/settings/settings.model';
 import {
   createOrder,
   getPaymentTerms,
   recordOrderPayment,
+  updateOrderDetails,
   updatePaymentStatus,
 } from '../modules/order/order.service';
 import {
   createPaymentMethod,
   listPaymentMethods,
-  updatePaymentMethod,
 } from '../modules/paymentMethod/paymentMethod.service';
+import { updateSettings } from '../modules/settings/settings.service';
 import {
   connectTestDb,
   disconnectTestDb,
@@ -26,13 +28,16 @@ import {
 } from './harness';
 
 /**
- * Admin-configurable advance payment tests.
+ * Store-wide advance payment tests.
  *
  * The rule under test: the BACKEND is authoritative. A customer's browser
  * may compute a nice-looking advance breakdown, but the amount that is
  * actually required is recomputed by the server from the stored
- * PaymentMethod config and FROZEN onto the order as an immutable
- * snapshot. A later edit to that config must not rewrite history.
+ * configuration — the global Settings rule, or a per-order override the
+ * admin applied — and FROZEN onto the order as an immutable snapshot. A
+ * later edit to that configuration must not rewrite history.
+ *
+ * The advance rule is STORE-WIDE: it applies to EVERY payment method.
  */
 
 let app: ReturnType<typeof createApp>;
@@ -148,13 +153,8 @@ beforeEach(async () => {
  *  Helpers
  * ================================================================== */
 
-/** Create a payment method with the given advance configuration. */
-async function makeMethod(
-  name: string,
-  advancePaymentRequired: boolean,
-  advancePaymentPercent: number,
-  extra: Record<string, unknown> = {}
-) {
+/** Create a payment method. The advance rule is NOT set here — it is global. */
+async function makeMethod(name: string, extra: Record<string, unknown> = {}) {
   const method = await PaymentMethod.create({
     name,
     type: 'bkash',
@@ -163,11 +163,23 @@ async function makeMethod(
     instructions: ['Send to the personal number', 'Share the TrxID'],
     displayOrder: 0,
     isActive: true,
-    advancePaymentRequired,
-    advancePaymentPercent,
     ...extra,
   });
   return String(method._id);
+}
+
+/**
+ * Set the store-wide advance rule.
+ *
+ * This goes through the settings SERVICE, not the model, so the
+ * service-layer invariant is exercised the same way the admin UI
+ * exercises it.
+ */
+async function setGlobalAdvance(required: boolean, percent: number) {
+  await updateSettings({
+    advancePaymentRequired: required,
+    advancePaymentPercent: percent,
+  });
 }
 
 /** Place a guest order for one 30ml bottle using the given method. */
@@ -191,135 +203,157 @@ async function placeOrder(paymentMethodId?: string, quantity = 1) {
  */
 
 /* ==================================================================
- *  PaymentMethod configuration
+ *  Global advance settings
  * ================================================================== */
 
-describe('PaymentMethod advance configuration', () => {
-  it('defaults to NO advance for a brand-new method', async () => {
-    const method = await PaymentMethod.create({
-      name: 'Cash on Delivery',
-      type: 'cod',
-    });
-    expect(method.advancePaymentRequired).toBe(false);
-    expect(method.advancePaymentPercent).toBe(0);
+describe('Global advance settings', () => {
+  it('defaults to NO advance for a store that never configured one', async () => {
+    const settings = await Settings.findById('global').lean().exec();
+    // The row may not exist yet — `getSettings` creates it on demand.
+    expect(settings?.advancePaymentRequired ?? false).toBe(false);
+    expect(settings?.advancePaymentPercent ?? 0).toBe(0);
   });
 
-  it('leaves an EXISTING record (created before the feature) forcing no advance', async () => {
-    // A document written before `advancePaymentRequired` existed has the
-    // field ABSENT. It must read as "no advance required".
-    await PaymentMethod.collection.insertOne({
-      name: 'Legacy bKash',
-      type: 'bkash',
-      accountNumber: '01700000000',
-      accountName: 'Legacy',
-      instructions: [],
-      displayOrder: 0,
-      isActive: true,
-    } as never);
-
-    const legacy = await PaymentMethod.findOne({ name: 'Legacy bKash' }).exec();
-    expect(legacy!.advancePaymentRequired).toBe(false);
-    expect(legacy!.advancePaymentPercent).toBe(0);
-  });
-
-  it('exposes the advance config on the public shape', async () => {
-    const id = await makeMethod('bKash', true, 30);
-    const list = await listPaymentMethods({ page: '1', limit: '50' } as never);
-    /**
-     * The list route renames `_id` → `id` at runtime (see
-     * `executePagedQuery`), but the generic type is `IPaymentMethod`,
-     * which does not declare that field. The cast reflects what the
-     * route actually returns.
-     */
-    const method = (
-      list.results as unknown as { id: string; advancePaymentRequired: boolean; advancePaymentPercent: number }[]
-    ).find((m) => m.id === id);
-    expect(method).toBeTruthy();
-    expect(method!.advancePaymentRequired).toBe(true);
-    expect(method!.advancePaymentPercent).toBe(30);
+  it('exposes the advance config on the public settings shape', async () => {
+    await setGlobalAdvance(true, 30);
+    const settings = await updateSettings({});
+    expect(settings.advancePaymentRequired).toBe(true);
+    expect(settings.advancePaymentPercent).toBe(30);
+    // The nested `orders` group carries the same values.
+    expect(settings.orders.advancePaymentRequired).toBe(true);
+    expect(settings.orders.advancePaymentPercent).toBe(30);
   });
 
   it('rejects a percentage of 0 when the advance is ENABLED', async () => {
     await expect(
-      createPaymentMethod({
-        name: 'Bad Method',
-        type: 'bkash',
-        advancePaymentRequired: true,
-        advancePaymentPercent: 0,
-      } as never)
+      updateSettings({ advancePaymentRequired: true, advancePaymentPercent: 0 })
     ).rejects.toThrow();
   });
 
   it('rejects a NEGATIVE percentage', async () => {
     await expect(
-      createPaymentMethod({
-        name: 'Bad Method',
-        type: 'bkash',
-        advancePaymentRequired: true,
-        advancePaymentPercent: -10,
-      } as never)
+      updateSettings({ advancePaymentRequired: true, advancePaymentPercent: -10 })
     ).rejects.toThrow();
   });
 
   it('rejects a percentage ABOVE 100', async () => {
     await expect(
-      createPaymentMethod({
-        name: 'Bad Method',
-        type: 'bkash',
-        advancePaymentRequired: true,
-        advancePaymentPercent: 101,
-      } as never)
+      updateSettings({ advancePaymentRequired: true, advancePaymentPercent: 101 })
     ).rejects.toThrow();
   });
 
   it('ALLOWS a percentage of exactly 100', async () => {
-    const created = await createPaymentMethod({
-      name: 'Full Advance',
-      type: 'bkash',
+    const settings = await updateSettings({
       advancePaymentRequired: true,
       advancePaymentPercent: 100,
-    } as never);
-    expect(created.advancePaymentPercent).toBe(100);
+    });
+    expect(settings.advancePaymentPercent).toBe(100);
   });
 
   it('ALLOWS a zero percentage when the advance is DISABLED', async () => {
-    const created = await createPaymentMethod({
-      name: 'No Advance',
-      type: 'cod',
+    const settings = await updateSettings({
       advancePaymentRequired: false,
       advancePaymentPercent: 0,
-    } as never);
-    expect(created.advancePaymentRequired).toBe(false);
+    });
+    expect(settings.advancePaymentRequired).toBe(false);
   });
 
   it('rejects turning the advance ON without a percentage', async () => {
-    const id = await makeMethod('Existing', false, 0);
+    await setGlobalAdvance(false, 0);
     await expect(
-      updatePaymentMethod(id, { advancePaymentRequired: true } as never)
+      updateSettings({ advancePaymentRequired: true })
     ).rejects.toThrow();
   });
 
   it('rejects setting the percentage to 0 while the advance stays ON', async () => {
-    const id = await makeMethod('Existing', true, 30);
+    await setGlobalAdvance(true, 30);
     await expect(
-      updatePaymentMethod(id, { advancePaymentPercent: 0 } as never)
+      updateSettings({ advancePaymentPercent: 0 })
     ).rejects.toThrow();
   });
 
   it('allows a partial update that does NOT touch the advance fields', async () => {
-    const id = await makeMethod('Existing', true, 30);
-    const updated = await updatePaymentMethod(id, { name: 'Renamed' } as never);
-    expect(updated.name).toBe('Renamed');
-    expect(updated.advancePaymentPercent).toBe(30);
+    await setGlobalAdvance(true, 30);
+    const settings = await updateSettings({ storeName: 'Renamed' });
+    expect(settings.storeName).toBe('Renamed');
+    expect(settings.advancePaymentPercent).toBe(30);
   });
 
   it('allows turning the advance OFF in one step', async () => {
-    const id = await makeMethod('Existing', true, 30);
-    const updated = await updatePaymentMethod(id, {
+    await setGlobalAdvance(true, 30);
+    const settings = await updateSettings({
       advancePaymentRequired: false,
       advancePaymentPercent: 0,
+    });
+    expect(settings.advancePaymentRequired).toBe(false);
+  });
+});
+
+/* ==================================================================
+ *  The advance rule is STORE-WIDE, not per payment method
+ * ================================================================== */
+
+describe('The advance rule applies to every payment method', () => {
+  it('no longer exposes per-method advance config', async () => {
+    const id = await makeMethod('bKash');
+    const list = await listPaymentMethods({ page: '1', limit: '50' } as never);
+    const method = (
+      list.results as unknown as {
+        id: string;
+        advancePaymentRequired?: boolean;
+        advancePaymentPercent?: number;
+      }[]
+    ).find((m) => m.id === id);
+    expect(method).toBeTruthy();
+    expect(method!.advancePaymentRequired).toBeUndefined();
+    expect(method!.advancePaymentPercent).toBeUndefined();
+  });
+
+  it('IGNORES a per-method advance config on create', async () => {
+    // The service whitelists its writable fields, so a stale field name
+    // (such as the old per-method advance config) is dropped rather than
+    // persisted. The advance rule is store-wide and cannot be set here.
+    const created = await createPaymentMethod({
+      name: 'Bad Method',
+      type: 'bkash',
+      advancePaymentRequired: true,
+      advancePaymentPercent: 30,
     } as never);
-    expect(updated.advancePaymentRequired).toBe(false);
+
+    const stored = (await PaymentMethod.findById(created.id)
+      .lean()
+      .exec()) as unknown as Record<string, unknown>;
+    expect(stored.advancePaymentRequired).toBeUndefined();
+    expect(stored.advancePaymentPercent).toBeUndefined();
+  });
+
+  it('applies the SAME percentage to DIFFERENT methods', async () => {
+    await setGlobalAdvance(true, 30);
+    const bkash = await makeMethod('bKash');
+    const nagad = await makeMethod('Nagad', { type: 'nagad' });
+
+    const a = await placeOrder(bkash);
+    const b = await placeOrder(nagad);
+
+    expect(a.paymentSnapshot!.advancePercent).toBe(30);
+    expect(b.paymentSnapshot!.advancePercent).toBe(30);
+    expect(a.paymentSnapshot!.advanceAmount).toBe(
+      Math.round(a.total * 0.3)
+    );
+    expect(b.paymentSnapshot!.advanceAmount).toBe(
+      Math.round(b.total * 0.3)
+    );
+  });
+
+  it('applies the advance to Cash on Delivery too', async () => {
+    await setGlobalAdvance(true, 30);
+    const cod = await makeMethod('Cash on Delivery', { type: 'cod' });
+    const order = await placeOrder(cod);
+
+    expect(order.paymentSnapshot!.advanceRequired).toBe(true);
+    expect(order.paymentSnapshot!.advanceAmount).toBe(
+      Math.round(order.total * 0.3)
+    );
   });
 });
 
@@ -329,7 +363,8 @@ describe('PaymentMethod advance configuration', () => {
 
 describe('Order creation snapshots the advance terms', () => {
   it('records the method, percentage, advance and remainder on the order', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
 
     const snapshot = order.paymentSnapshot;
@@ -345,7 +380,8 @@ describe('Order creation snapshots the advance terms', () => {
   });
 
   it('freezes the account number and instructions onto the order', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
 
     expect(order.paymentSnapshot!.accountNumber).toBe('01700000000');
@@ -356,8 +392,8 @@ describe('Order creation snapshots the advance terms', () => {
     ]);
   });
 
-  it('records NO advance and a FULL remainder when the method disables it', async () => {
-    const methodId = await makeMethod('Cash on Delivery', false, 0);
+  it('records NO advance and a FULL remainder when the advance is disabled', async () => {
+    const methodId = await makeMethod('Cash on Delivery', { type: 'cod' });
     const order = await placeOrder(methodId);
 
     expect(order.paymentSnapshot!.advanceRequired).toBe(false);
@@ -366,18 +402,9 @@ describe('Order creation snapshots the advance terms', () => {
     expect(order.paymentSnapshot!.remainingOnDelivery).toBe(order.total);
   });
 
-  it('IGNORES the percentage when the advance is DISABLED', async () => {
-    // A stray percentage left over from an earlier configuration must
-    // not sneak into the maths.
-    const methodId = await makeMethod('No Advance Method', false, 50);
-    const order = await placeOrder(methodId);
-
-    expect(order.paymentSnapshot!.advanceAmount).toBe(0);
-    expect(order.paymentSnapshot!.remainingOnDelivery).toBe(order.total);
-  });
-
   it('computes 10% correctly', async () => {
-    const methodId = await makeMethod('Ten', true, 10);
+    await setGlobalAdvance(true, 10);
+    const methodId = await makeMethod('Ten');
     const order = await placeOrder(methodId);
     expect(order.paymentSnapshot!.advanceAmount).toBe(
       Math.round(order.total * 0.1)
@@ -385,7 +412,8 @@ describe('Order creation snapshots the advance terms', () => {
   });
 
   it('computes 20% correctly', async () => {
-    const methodId = await makeMethod('Twenty', true, 20);
+    await setGlobalAdvance(true, 20);
+    const methodId = await makeMethod('Twenty');
     const order = await placeOrder(methodId);
     expect(order.paymentSnapshot!.advanceAmount).toBe(
       Math.round(order.total * 0.2)
@@ -393,7 +421,8 @@ describe('Order creation snapshots the advance terms', () => {
   });
 
   it('computes 30% correctly', async () => {
-    const methodId = await makeMethod('Thirty', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('Thirty');
     const order = await placeOrder(methodId);
     expect(order.paymentSnapshot!.advanceAmount).toBe(
       Math.round(order.total * 0.3)
@@ -401,7 +430,8 @@ describe('Order creation snapshots the advance terms', () => {
   });
 
   it('computes 50% correctly', async () => {
-    const methodId = await makeMethod('Fifty', true, 50);
+    await setGlobalAdvance(true, 50);
+    const methodId = await makeMethod('Fifty');
     const order = await placeOrder(methodId);
     expect(order.paymentSnapshot!.advanceAmount).toBe(
       Math.round(order.total * 0.5)
@@ -409,14 +439,16 @@ describe('Order creation snapshots the advance terms', () => {
   });
 
   it('computes 100% correctly — nothing left on delivery', async () => {
-    const methodId = await makeMethod('Full', true, 100);
+    await setGlobalAdvance(true, 100);
+    const methodId = await makeMethod('Full');
     const order = await placeOrder(methodId);
     expect(order.paymentSnapshot!.advanceAmount).toBe(order.total);
     expect(order.paymentSnapshot!.remainingOnDelivery).toBe(0);
   });
 
   it('rounds the advance to the nearest WHOLE taka', async () => {
-    const methodId = await makeMethod('Rounding', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('Rounding');
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
@@ -435,26 +467,8 @@ describe('Order creation snapshots the advance terms', () => {
     );
   });
 
-  it('supports DIFFERENT percentages on DIFFERENT methods', async () => {
-    const bkash = await makeMethod('bKash', true, 30);
-    const nagad = await makeMethod('Nagad', true, 50);
-
-    const a = await placeOrder(bkash);
-    const b = await placeOrder(nagad);
-
-    expect(a.paymentSnapshot!.advanceAmount).toBe(
-      Math.round(a.total * 0.3)
-    );
-    expect(b.paymentSnapshot!.advanceAmount).toBe(
-      Math.round(b.total * 0.5)
-    );
-    // The two methods really do demand different amounts.
-    expect(b.paymentSnapshot!.advanceAmount).toBeGreaterThan(
-      a.paymentSnapshot!.advanceAmount
-    );
-  });
-
   it('leaves the snapshot EMPTY when no method was chosen', async () => {
+    await setGlobalAdvance(true, 30);
     const order = await placeOrder(undefined);
     expect(order.paymentSnapshot ?? null).toBeNull();
   });
@@ -466,7 +480,8 @@ describe('Order creation snapshots the advance terms', () => {
 
 describe('The backend ignores anything the client claims', () => {
   it('rejects a client-supplied advanceAmount as an unknown field', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
@@ -482,7 +497,8 @@ describe('The backend ignores anything the client claims', () => {
   });
 
   it('rejects a client-supplied advancePercent as an unknown field', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
@@ -496,7 +512,8 @@ describe('The backend ignores anything the client claims', () => {
   });
 
   it('rejects a client-supplied paymentSnapshot as an unknown field', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
@@ -509,13 +526,14 @@ describe('The backend ignores anything the client claims', () => {
     expect(res.status).toBe(400);
   });
 
-  it('recomputes from the STORED method, not from anything in the request', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+  it('recomputes from the STORED setting, not from anything in the request', async () => {
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
 
-    // The stored method says 30% — so does the snapshot, regardless of
+    // The stored setting says 30% — so does the snapshot, regardless of
     // anything the client might have wanted.
-    const stored = await PaymentMethod.findById(methodId).lean().exec();
+    const stored = await Settings.findById('global').lean().exec();
     expect(stored!.advancePaymentPercent).toBe(30);
     expect(order.paymentSnapshot!.advancePercent).toBe(30);
     expect(order.paymentSnapshot!.advanceAmount).toBe(
@@ -529,17 +547,15 @@ describe('The backend ignores anything the client claims', () => {
  * ================================================================== */
 
 describe('A later config change does NOT rewrite history', () => {
-  it('keeps the original snapshot when the admin edits the method', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+  it('keeps the original snapshot when the admin changes the global rule', async () => {
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
     const orderId = order.id;
     const originalAdvance = order.paymentSnapshot!.advanceAmount;
 
     // The admin changes the rule to 50%.
-    await PaymentMethod.updateOne(
-      { _id: methodId },
-      { $set: { advancePaymentPercent: 50, advancePaymentRequired: true } }
-    ).exec();
+    await setGlobalAdvance(true, 50);
 
     const stored = await Order.findById(orderId).lean().exec();
     expect(stored!.paymentSnapshot!.advancePercent).toBe(30);
@@ -550,14 +566,12 @@ describe('A later config change does NOT rewrite history', () => {
   });
 
   it('keeps the original snapshot when the admin DISABLES the advance', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
     const originalAdvance = order.paymentSnapshot!.advanceAmount;
 
-    await PaymentMethod.updateOne(
-      { _id: methodId },
-      { $set: { advancePaymentRequired: false, advancePaymentPercent: 0 } }
-    ).exec();
+    await setGlobalAdvance(false, 0);
 
     const stored = await Order.findById(order.id).lean().exec();
     expect(stored!.paymentSnapshot!.advanceRequired).toBe(true);
@@ -565,7 +579,8 @@ describe('A later config change does NOT rewrite history', () => {
   });
 
   it('keeps the original snapshot when the admin changes the account number', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
 
     await PaymentMethod.updateOne(
@@ -578,13 +593,11 @@ describe('A later config change does NOT rewrite history', () => {
   });
 
   it('applies the NEW config to orders created AFTER the change', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     await placeOrder(methodId);
 
-    await PaymentMethod.updateOne(
-      { _id: methodId },
-      { $set: { advancePaymentPercent: 50 } }
-    ).exec();
+    await setGlobalAdvance(true, 50);
 
     const later = await placeOrder(methodId);
     expect(later.paymentSnapshot!.advancePercent).toBe(50);
@@ -595,12 +608,134 @@ describe('A later config change does NOT rewrite history', () => {
 });
 
 /* ==================================================================
+ *  Per-order override
+ * ================================================================== */
+
+describe('Per-order advance override', () => {
+  it('REBUILDS the snapshot when the payment method changes', async () => {
+    await setGlobalAdvance(true, 30);
+    const bkash = await makeMethod('bKash');
+    const nagad = await makeMethod('Nagad', {
+      type: 'nagad',
+      accountNumber: '01999999999',
+      accountName: 'Nagad Wallet',
+    });
+    const order = await placeOrder(bkash);
+
+    expect(order.paymentSnapshot!.accountNumber).toBe('01700000000');
+
+    const updated = await updateOrderDetails(order.id, {
+      paymentMethod: nagad,
+    });
+
+    // The account details AND the advance terms now describe the SAME
+    // method — this is the inconsistency the rebuild fixes.
+    expect(updated.paymentSnapshot!.methodName).toBe('Nagad');
+    expect(updated.paymentSnapshot!.accountNumber).toBe('01999999999');
+    expect(updated.paymentSnapshot!.advancePercent).toBe(30);
+    expect(updated.paymentSnapshot!.advanceAmount).toBe(
+      Math.round(updated.total * 0.3)
+    );
+  });
+
+  it('recomputes the advance amount when an override is set', async () => {
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
+    const order = await placeOrder(methodId);
+
+    const updated = await updateOrderDetails(order.id, {
+      advancePaymentPercentOverride: 60,
+    });
+
+    expect(updated.advancePaymentPercentOverride).toBe(60);
+    expect(updated.paymentSnapshot!.advancePercent).toBe(60);
+    expect(updated.paymentSnapshot!.advanceAmount).toBe(
+      Math.round(updated.total * 0.6)
+    );
+    expect(updated.paymentSnapshot!.remainingOnDelivery).toBe(
+      updated.total - updated.paymentSnapshot!.advanceAmount
+    );
+  });
+
+  it('treats an override of 0 as "no advance for this order"', async () => {
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
+    const order = await placeOrder(methodId);
+
+    const updated = await updateOrderDetails(order.id, {
+      advancePaymentPercentOverride: 0,
+    });
+
+    expect(updated.paymentSnapshot!.advanceRequired).toBe(false);
+    expect(updated.paymentSnapshot!.advanceAmount).toBe(0);
+    expect(updated.paymentSnapshot!.remainingOnDelivery).toBe(updated.total);
+  });
+
+  it('clears the override and returns the order to the global rule', async () => {
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
+    const order = await placeOrder(methodId);
+
+    await updateOrderDetails(order.id, { advancePaymentPercentOverride: 60 });
+    const cleared = await updateOrderDetails(order.id, {
+      advancePaymentPercentOverride: null,
+    });
+
+    expect(cleared.advancePaymentPercentOverride).toBeNull();
+    expect(cleared.paymentSnapshot!.advancePercent).toBe(30);
+    expect(cleared.paymentSnapshot!.advanceAmount).toBe(
+      Math.round(cleared.total * 0.3)
+    );
+  });
+
+  it('keeps the override when the global rule later changes', async () => {
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
+    const order = await placeOrder(methodId);
+
+    await updateOrderDetails(order.id, { advancePaymentPercentOverride: 60 });
+    await setGlobalAdvance(true, 90);
+
+    const stored = await Order.findById(order.id).lean().exec();
+    expect(stored!.advancePaymentPercentOverride).toBe(60);
+    expect(stored!.paymentSnapshot!.advancePercent).toBe(60);
+    expect(stored!.paymentSnapshot!.advanceAmount).toBe(
+      Math.round(stored!.total * 0.6)
+    );
+  });
+
+  it('does NOT rebuild the snapshot when nothing payment-related changes', async () => {
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
+    const order = await placeOrder(methodId);
+    const originalAmount = order.paymentSnapshot!.advanceAmount;
+
+    await updateOrderDetails(order.id, { notes: 'Leave at the door' });
+
+    const stored = await Order.findById(order.id).lean().exec();
+    expect(stored!.paymentSnapshot!.advanceAmount).toBe(originalAmount);
+    expect(stored!.notes).toBe('Leave at the door');
+  });
+
+  it('rejects an override ABOVE 100', async () => {
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
+    const order = await placeOrder(methodId);
+
+    await expect(
+      updateOrderDetails(order.id, { advancePaymentPercentOverride: 101 })
+    ).rejects.toThrow();
+  });
+});
+
+/* ==================================================================
  *  Payment verification uses the snapshot
  * ================================================================== */
 
-describe('Payment verification uses the SNAPSHOT, not a fixed 30%', () => {
+describe('Payment verification uses the SNAPSHOT, not a fixed percentage', () => {
   it('marks the order PENDING_VERIFICATION when the advance is recorded', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
     const advance = order.paymentSnapshot!.advanceAmount;
 
@@ -615,7 +750,8 @@ describe('Payment verification uses the SNAPSHOT, not a fixed 30%', () => {
   });
 
   it('does NOT mark the order fully paid when only the advance is verified', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
     const advance = order.paymentSnapshot!.advanceAmount;
 
@@ -629,7 +765,8 @@ describe('Payment verification uses the SNAPSHOT, not a fixed 30%', () => {
   });
 
   it('marks the order PAID only once the FULL total is settled', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
     const advance = order.paymentSnapshot!.advanceAmount;
 
@@ -651,7 +788,8 @@ describe('Payment verification uses the SNAPSHOT, not a fixed 30%', () => {
   });
 
   it('uses the ACTUAL advance amount, not a hardcoded 30%', async () => {
-    const methodId = await makeMethod('Nagad', true, 50);
+    await setGlobalAdvance(true, 50);
+    const methodId = await makeMethod('Nagad');
     const order = await placeOrder(methodId);
     const advance = order.paymentSnapshot!.advanceAmount;
     expect(advance).toBe(Math.round(order.total * 0.5));
@@ -668,7 +806,7 @@ describe('Payment verification uses the SNAPSHOT, not a fixed 30%', () => {
   });
 
   it('keeps the full-COD flow unchanged when no advance is required', async () => {
-    const methodId = await makeMethod('Cash on Delivery', false, 0);
+    const methodId = await makeMethod('Cash on Delivery', { type: 'cod' });
     const order = await placeOrder(methodId);
 
     const updated = await recordOrderPayment(
@@ -682,7 +820,8 @@ describe('Payment verification uses the SNAPSHOT, not a fixed 30%', () => {
   });
 
   it('setting the status to paid sets the paid amount to the FULL total', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
 
     const updated = await updatePaymentStatus(order.id, 'paid');
@@ -691,7 +830,8 @@ describe('Payment verification uses the SNAPSHOT, not a fixed 30%', () => {
   });
 
   it('preserves a partial payment when the status flips to something else', async () => {
-    const methodId = await makeMethod('bKash', true, 30);
+    await setGlobalAdvance(true, 30);
+    const methodId = await makeMethod('bKash');
     const order = await placeOrder(methodId);
     const advance = order.paymentSnapshot!.advanceAmount;
 

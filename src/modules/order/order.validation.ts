@@ -158,6 +158,33 @@ export const createOrderSchema = z
     }
   });
 
+/* ----- Admin edit of order details ----- */
+
+/**
+ * The admin's edit of an order's details.
+ *
+ * `advancePaymentPercentOverride` deviates from the store-wide advance
+ * rule for THIS order only. `0` explicitly waives the advance; `null`
+ * clears the override and hands the order back to the global rule.
+ */
+export const updateOrderDetailsSchema = z
+  .object({
+    shippingAddress: shippingAddressInput.optional(),
+    notes: z.string().trim().max(1000).optional(),
+    paymentMethod: objectId
+      .optional()
+      .nullable()
+      .or(z.literal('').transform(() => null)),
+    advancePaymentPercentOverride: z.coerce
+      .number()
+      .min(0)
+      .max(100)
+      .optional()
+      .nullable()
+      .or(z.literal('').transform(() => null)),
+  })
+  .strict();
+
 /* ----- Status updates ----- */
 export const updateOrderStatusSchema = z
   .object({

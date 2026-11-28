@@ -38,10 +38,16 @@ export interface ISettings {
   orderNumberPrefix: string;
   invoicePrefix: string;
 
+  /* Advance payment — store-wide, applies to every payment method */
+  advancePaymentRequired: boolean;
+  advancePaymentPercent: number;
+
   /* Homepage widget counts */
   featuredCount: number;
   newArrivalCount: number;
   bestSellerCount: number;
+  topRatedCount: number;
+  comboCount: number;
 
   /* Homepage banner (hero) */
   heroImage: IMediaRef;
@@ -116,6 +122,12 @@ export interface PublicSettings {
   orders: {
     orderNumberPrefix: string;
     invoicePrefix: string;
+    /**
+     * The store-wide advance rule. Applies to EVERY payment method.
+     * Frozen onto each order at creation time.
+     */
+    advancePaymentRequired: boolean;
+    advancePaymentPercent: number;
   };
 
   /* Homepage widget counts — nested */
@@ -123,6 +135,8 @@ export interface PublicSettings {
     featuredCount: number;
     newArrivalCount: number;
     bestSellerCount: number;
+    topRatedCount: number;
+    comboCount: number;
     heroImage: IMediaRef;
     discountImage: IMediaRef;
     discountEnabled: boolean;
@@ -171,6 +185,12 @@ export interface PublicSettings {
   featuredCount: number;
   newArrivalCount: number;
   bestSellerCount: number;
+  topRatedCount: number;
+  comboCount: number;
+
+  /* Advance payment — flat aliases */
+  advancePaymentRequired: boolean;
+  advancePaymentPercent: number;
 
   /* Homepage banners — flat aliases */
   heroImage: IMediaRef;

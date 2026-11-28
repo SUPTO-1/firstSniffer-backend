@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { idParamSchema } from '../_shared/validation';
 
-/** `GET /api/inventory/stock/:productId` */
+/** `GET /api/inventory/stock/:id` */
 export const productStockParamSchema = idParamSchema;
 
-/** `PATCH /api/inventory/settings/:productId` */
+/** `PATCH /api/inventory/settings/:id` */
 export const updateInventorySettingsSchema = z
   .object({
     safetyBufferMl: z.coerce.number().min(0).optional(),

@@ -70,6 +70,36 @@ export function formatDate(value: Date | string | undefined | null): string {
   });
 }
 
+/**
+ * Format a date AND time as `12 Oct 2026, 10:04 PM`.
+ *
+ * `formatDate` deliberately has no time component — the confirmation
+ * email only says "Placed on 12 Oct 2026". The dispatch and
+ * cancellation emails DO need the time, because "when did you ship
+ * this?" is answered by the hour, not the day.
+ *
+ * TWELVE-HOUR, to match the storefront's timeline. `en-GB` alone
+ * renders 24-hour time (`21:33`), which a customer reads as a score
+ * or a decimal rather than a time of day. The meridiem marker is
+ * upper-cased afterwards, because `en-GB` renders it lowercase and the
+ * rest of the storefront uses upper-case for small labels.
+ */
+function formatDateTime(value: Date | string | undefined | null): string {
+  if (!value) return '—';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date
+    .toLocaleString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+    .replace(/\s(am|pm)$/, (_match, marker: string) => ` ${marker.toUpperCase()}`);
+}
+
 /** The outer shell every template shares. */
 function layout(options: {
   title: string;
@@ -523,6 +553,270 @@ ${paragraph(
     html: layout({
       title: `Order ${p.orderNumber} confirmed`,
       preheader: `Order ${p.orderNumber} confirmed — total ${formatBDT(p.total)}.`,
+      body,
+    }),
+    text,
+  };
+}
+
+/* ------------------------------------------------------------------
+ *  Order dispatch + cancellation emails
+ * ------------------------------------------------------------------ */
+
+export interface OrderStatusEmailPayload {
+  customerName: string;
+  orderNumber: string;
+  /** When the order was placed. */
+  orderDate: Date | string;
+  /** The line items — the same shape as the confirmation email. */
+  items: OrderEmailLine[];
+  /** The order total. */
+  total: number;
+  /** The delivery address block. */
+  deliveryAddress: {
+    name?: string | null;
+    phone?: string | null;
+    area?: string | null;
+    district?: string | null;
+    address?: string | null;
+  };
+  /** Secure tracking URL. */
+  trackingUrl?: string | null;
+  /**
+   * The admin's stated reason for the cancellation. Optional — the
+   * admin may cancel without typing one.
+   */
+  reason?: string | null;
+  /** How much the customer actually paid. */
+  paidAmount?: number;
+  /** The order's payment state at the time of the cancellation. */
+  paymentStatus?: string | null;
+}
+
+/**
+ * The line-item table, shared by both status emails.
+ *
+ * Identical in shape to the confirmation email's item rows, so the
+ * customer's inbox reads as one continuous set of documents.
+ */
+function statusEmailItemRows(items: OrderEmailLine[]): string {
+  return items
+    .map(
+      (item) => `<tr>
+      <td style="padding:12px 0; border-bottom:1px solid ${BRAND.line};">
+        <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:14px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(item.name)}</p>
+        <p style="margin:2px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:12px; color:${BRAND.muted};">${escapeHtml(item.size)} · ${escapeHtml(item.quantity)} × ${escapeHtml(formatBDT(item.unitPrice))}</p>
+      </td>
+      <td align="right" valign="top" style="padding:12px 0; border-bottom:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:14px; color:${BRAND.ink}; white-space:nowrap;">${escapeHtml(formatBDT(item.totalPrice))}</td>
+    </tr>`
+    )
+    .join('\n');
+}
+
+/**
+ * The delivery-address panel, shared by both status emails.
+ */
+function statusEmailAddressBlock(
+  deliveryAddress: OrderStatusEmailPayload['deliveryAddress']
+): string {
+  const lines = [
+    deliveryAddress.name,
+    deliveryAddress.address,
+    [deliveryAddress.area, deliveryAddress.district].filter(Boolean).join(', '),
+    deliveryAddress.phone,
+  ].filter(Boolean) as string[];
+
+  return panel(
+    `${label('Delivering to')}
+     ${lines
+       .map(
+         (line, index) =>
+           `<p style="margin:${index === 0 ? '0' : '2px'} 0 0; font-family:Arial,Helvetica,sans-serif; font-size:14px; line-height:22px; color:${index === 0 ? BRAND.ink : '#333333'};${index === 0 ? ' font-weight:bold;' : ''}">${escapeHtml(line)}</p>`
+       )
+       .join('')}`
+  );
+}
+
+/**
+ * The tracking button plus its raw-link fallback.
+ *
+ * Exactly as the confirmation email does it — the button is the
+ * obvious path, and the plain link underneath is what makes the email
+ * usable in a client that strips buttons.
+ */
+function statusEmailTrackingCta(trackingUrl: string | null | undefined): string {
+  if (!trackingUrl) return '';
+  return `${button(trackingUrl, 'Track your order')}
+       <p style="margin:0 0 24px; font-family:Arial,Helvetica,sans-serif; font-size:12px; line-height:19px; color:${BRAND.muted}; word-break:break-all;">If the button does not work, copy this link:<br><a href="${escapeHtml(trackingUrl)}" style="color:${BRAND.ink};">${escapeHtml(trackingUrl)}</a></p>`;
+}
+
+/**
+ * The dispatch email.
+ *
+ * Sent when an admin moves the order to `shipped`. It answers the
+ * three questions a customer actually has at that moment: is it really
+ * on its way, where is it going, and what am I paying on delivery (if
+ * anything).
+ */
+export function buildOrderShippedEmail(payload: OrderStatusEmailPayload): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const p = payload;
+
+  const itemRows = statusEmailItemRows(p.items);
+  const addressBlock = statusEmailAddressBlock(p.deliveryAddress);
+  const trackingCta = statusEmailTrackingCta(p.trackingUrl);
+
+  const body = `${heading('Your order is on its way')}
+${paragraph(
+  `Good news, ${p.customerName} — your order has been handed over to the courier and is heading to you.`
+)}
+${panel(
+  `${label('Order number')}
+   <p style="margin:0; font-family:'Courier New',Courier,monospace; font-size:20px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(p.orderNumber)}</p>
+   <p style="margin:6px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Shipped on ${escapeHtml(formatDateTime(p.orderDate))}</p>
+   <p style="margin:6px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Order total ${escapeHtml(formatBDT(p.total))}</p>`
+)}
+${trackingCta}
+${label('Your items')}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 24px;">
+  ${itemRows || `<tr><td style="padding:12px 0; font-family:Arial,Helvetica,sans-serif; font-size:14px; color:${BRAND.muted};">No items.</td></tr>`}
+</table>
+${addressBlock}
+${paragraph(
+  'Keep the parcel safe until it reaches you, and pay the remaining amount to the delivery agent if one is due.'
+)}`;
+
+  const text = [
+    `Good news, ${p.customerName}.`,
+    '',
+    `Your order ${p.orderNumber} is on its way.`,
+    `Shipped on ${formatDateTime(p.orderDate)}.`,
+    `Order total: ${formatBDT(p.total)}`,
+    '',
+    'YOUR ITEMS',
+    ...p.items.map(
+      (item) =>
+        `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`
+    ),
+    '',
+    'DELIVERING TO',
+    ...[
+      p.deliveryAddress.name,
+      p.deliveryAddress.address,
+      [p.deliveryAddress.area, p.deliveryAddress.district]
+        .filter(Boolean)
+        .join(', '),
+      p.deliveryAddress.phone,
+    ]
+      .filter(Boolean)
+      .map((line) => `- ${line}`),
+    ...(p.trackingUrl ? ['', `TRACK YOUR ORDER: ${p.trackingUrl}`] : []),
+  ].join('\n');
+
+  return {
+    subject: `${STORE_NAME} — your order ${p.orderNumber} is on its way`,
+    html: layout({
+      title: `Order ${p.orderNumber} on its way`,
+      preheader: `Order ${p.orderNumber} has shipped — total ${formatBDT(p.total)}.`,
+      body,
+    }),
+    text,
+  };
+}
+
+/**
+ * The cancellation email.
+ *
+ * Sent when an admin moves the order to `cancelled`. It has to answer
+ * two questions, in this order: WHY was it cancelled, and WHAT HAPPENS
+ * TO MY MONEY.
+ *
+ * The payment wording is DERIVED from the order's own numbers, never
+ * hardcoded — the email must never claim a refund that has not
+ * happened, and must never claim a payment that was never made.
+ *
+ * NOTE: the cancel path does NOT change `paymentStatus`. That is a
+ * separate admin action (`PATCH /:id/payment-status`). So this template
+ * describes what the shop WILL do with the money, and only says "has
+ * been refunded" when `paymentStatus` actually says so.
+ */
+export function buildOrderCancelledEmail(payload: OrderStatusEmailPayload): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const p = payload;
+  const paid = Number(p.paidAmount ?? 0);
+  const refunded = p.paymentStatus === 'refunded';
+
+  const paymentText = refunded
+    ? `We have already refunded ${formatBDT(paid)} to your original payment method. It may take a few business days to appear on your statement.`
+    : paid > 0
+      ? `We received ${formatBDT(paid)} for this order and it will be refunded to your original payment method within 5–7 business days.`
+      : `No payment was received for this order, so there is nothing to refund.`;
+
+  const paymentBlock = panel(
+    `${label('Your payment')}
+     <p style="margin:0 0 8px; font-family:Arial,Helvetica,sans-serif; font-size:15px; line-height:24px; color:${BRAND.ink}; font-weight:bold;">${escapeHtml(formatBDT(paid))}</p>
+     <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:14px; line-height:22px; color:#333333;">${escapeHtml(paymentText)}</p>`
+  );
+
+  const reasonBlock = p.reason
+    ? panel(
+        `${label('Reason')}
+         <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:15px; line-height:24px; color:#333333;">${escapeHtml(p.reason)}</p>`
+      )
+    : '';
+
+  const itemRows = statusEmailItemRows(p.items);
+
+  const body = `${heading('Your order has been cancelled')}
+${paragraph(
+  `We are sorry, ${p.customerName} — order ${p.orderNumber} has been cancelled and will not be dispatched.`
+)}
+${panel(
+  `${label('Order number')}
+   <p style="margin:0; font-family:'Courier New',Courier,monospace; font-size:20px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(p.orderNumber)}</p>
+   <p style="margin:6px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Cancelled on ${escapeHtml(formatDateTime(p.orderDate))}</p>`
+)}
+${reasonBlock}
+${paymentBlock}
+${label('Cancelled items')}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 24px;">
+  ${itemRows || `<tr><td style="padding:12px 0; font-family:Arial,Helvetica,sans-serif; font-size:14px; color:${BRAND.muted};">No items.</td></tr>`}
+</table>
+${paragraph(
+  'The stock reserved for this order has been released back to the shop. If you did not expect this cancellation, reply to this email and we will look into it.'
+)}`;
+
+  const text = [
+    `We are sorry, ${p.customerName}.`,
+    '',
+    `Order ${p.orderNumber} has been cancelled and will not be dispatched.`,
+    `Cancelled on ${formatDateTime(p.orderDate)}.`,
+    ...(p.reason ? ['', 'REASON', p.reason] : []),
+    '',
+    'YOUR PAYMENT',
+    `Received: ${formatBDT(paid)}`,
+    paymentText,
+    '',
+    'CANCELLED ITEMS',
+    ...p.items.map(
+      (item) =>
+        `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`
+    ),
+    '',
+    'If you did not expect this cancellation, reply to this email and we will look into it.',
+  ].join('\n');
+
+  return {
+    subject: `${STORE_NAME} — your order ${p.orderNumber} has been cancelled`,
+    html: layout({
+      title: `Order ${p.orderNumber} cancelled`,
+      preheader: `Order ${p.orderNumber} has been cancelled.`,
       body,
     }),
     text,

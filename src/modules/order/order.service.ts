@@ -54,6 +54,7 @@ const WRITABLE_ORDER_KEYS = [
   'shippingAddress',
   'notes',
   'paymentMethod',
+  'advancePaymentPercentOverride',
 ] as const;
 
 /* ------------------------------------------------------------------
@@ -196,7 +197,7 @@ export async function toPublicOrder(doc: OrderDoc | null): Promise<PublicOrder> 
     /**
      * The frozen payment terms. Consumers (admin dialog, storefront
      * receipt, the confirmation email) read THIS — never the live
-     * PaymentMethod config — so a later config edit cannot rewrite an
+     * payment config — so a later config edit cannot rewrite an
      * existing order.
      */
     paymentSnapshot: doc.paymentSnapshot
@@ -213,6 +214,12 @@ export async function toPublicOrder(doc: OrderDoc | null): Promise<PublicOrder> 
           instructions: doc.paymentSnapshot.instructions ?? [],
         }
       : null,
+    /**
+     * The admin's per-order advance deviation, if any. Admin-only — the
+     * order detail dialog shows it as a "custom advance" badge so a
+     * per-order waiver is never mistaken for the store-wide rule.
+     */
+    advancePaymentPercentOverride: doc.advancePaymentPercentOverride ?? null,
     inventoryReversed: doc.inventoryReversed,
     /**
      * Confirmation-email delivery state. The admin panel uses this to
@@ -221,6 +228,36 @@ export async function toPublicOrder(doc: OrderDoc | null): Promise<PublicOrder> 
      */
     confirmationEmailSentAt: doc.confirmationEmailSentAt ?? null,
     confirmationEmailError: doc.confirmationEmailError ?? null,
+    /**
+     * The per-status email delivery state — admin-only, for the order
+     * detail dialog. The storefront never shows this.
+     */
+    statusEmails: doc.statusEmails
+      ? {
+          shipped: {
+            sentAt: doc.statusEmails.shipped?.sentAt?.toISOString?.() ?? null,
+            error: doc.statusEmails.shipped?.error ?? null,
+          },
+          cancelled: {
+            sentAt: doc.statusEmails.cancelled?.sentAt?.toISOString?.() ?? null,
+            error: doc.statusEmails.cancelled?.error ?? null,
+          },
+        }
+      : null,
+    /**
+     * The per-status timestamps. `placedAt` falls back to `createdAt`
+     * for orders created before the field existed, so the first
+     * timeline step is never blank for a legacy order.
+     */
+    statusTimestamps: {
+      placedAt: (doc.placedAt ?? doc.createdAt)?.toISOString?.() ?? null,
+      confirmedAt: doc.confirmedAt?.toISOString?.() ?? null,
+      processingAt: doc.processingAt?.toISOString?.() ?? null,
+      shippedAt: doc.shippedAt?.toISOString?.() ?? null,
+      deliveredAt: doc.deliveredAt?.toISOString?.() ?? null,
+      cancelledAt: doc.cancelledAt?.toISOString?.() ?? null,
+      returnedAt: doc.returnedAt?.toISOString?.() ?? null,
+    },
     /**
      * The authenticated actor that created the order. A guest order has
      * NO actor — we report it as such rather than borrowing an admin id,
@@ -612,10 +649,10 @@ async function previewCoupon(
  * The advance rules, derived from the order's FROZEN snapshot.
  *
  * `advanceRequired` + `advanceAmount` come from `paymentSnapshot`, which
- * was written at creation time from the admin's PaymentMethod config.
- * An order created BEFORE this feature existed has no snapshot, so it
- * falls back to "no advance, pay everything on delivery" — the exact
- * behaviour it had before.
+ * was written at creation time from the store-wide advance rule (or a
+ * per-order override the admin applied). An order created BEFORE this
+ * feature existed has no snapshot, so it falls back to "no advance, pay
+ * everything on delivery" — the exact behaviour it had before.
  */
 export interface PaymentTerms {
   advanceRequired: boolean;
@@ -650,37 +687,80 @@ export function getPaymentTerms(order: {
 }
 
 /**
+ * The store-wide advance rule, as configured by the admin in
+ * `/admin/settings` → Orders.
+ *
+ * It applies to EVERY payment method — bKash, Nagad, Rocket, bank
+ * transfer and Cash on Delivery alike. It used to be configured per
+ * payment method, which meant repeating the same rule on every row.
+ */
+export interface AdvanceConfig {
+  required: boolean;
+  percent: number;
+}
+
+/**
+ * Read the global advance rule from the Settings singleton.
+ *
+ * A settings document written before these fields existed reads as
+ * "no advance required", which is exactly how the shop behaved before
+ * the feature — so a missing row never demands money up front.
+ */
+export async function getGlobalAdvanceConfig(): Promise<AdvanceConfig> {
+  const settings = await Settings.findById('global')
+    .select('advancePaymentRequired advancePaymentPercent')
+    .lean()
+    .exec();
+
+  const required = settings?.advancePaymentRequired === true;
+  const percent = required
+    ? Math.max(0, Math.min(Number(settings?.advancePaymentPercent) || 0, 100))
+    : 0;
+
+  return { required, percent };
+}
+
+/**
  * Build the immutable payment snapshot for a new order.
  *
  * The backend is AUTHORITATIVE: the percentage comes from the stored
- * `PaymentMethod` record, never from the request body. The storefront
- * sends only a `paymentMethod` id — `createOrderSchema` is `.strict()`,
- * so a client-supplied `advanceAmount` / `advancePaymentPercent` is
- * rejected as an unknown key before it ever reaches this function.
+ * configuration — the global Settings rule, or a per-order override the
+ * admin applied to this specific order — never from the request body.
+ * The storefront sends only a `paymentMethod` id; `createOrderSchema`
+ * is `.strict()`, so a client-supplied `advanceAmount` /
+ * `advancePaymentPercent` is rejected as an unknown key before it ever
+ * reaches this function.
+ *
+ * An order with NO payment method has no snapshot at all: there is no
+ * method to pay with, so there are no payment terms to record.
  */
 async function buildPaymentSnapshot(
   paymentMethodId: string | undefined,
-  total: number
+  total: number,
+  advanceOverride?: AdvanceConfig
 ): Promise<IPaymentSnapshot | undefined> {
   if (!paymentMethodId) return undefined;
 
   const method = await PaymentMethod.findById(paymentMethodId)
-    .select(
-      'name type accountNumber accountName instructions advancePaymentRequired advancePaymentPercent isActive'
-    )
+    .select('name type accountNumber accountName instructions isActive')
     .lean()
     .exec();
   if (!method) return undefined;
 
   /**
+   * The override wins over the global rule: it is the admin's explicit
+   * decision for THIS order. Without one, the global rule applies.
+   */
+  const global = advanceOverride ?? (await getGlobalAdvanceConfig());
+
+  /**
    * A DISABLED advance must never influence any calculation, so the
    * percentage is forced to 0 and the amount to 0 regardless of what the
-   * record happens to contain.
+   * configuration happens to contain.
    */
-  const advanceRequired =
-    method.advancePaymentRequired === true && method.isActive !== false;
+  const advanceRequired = global.required === true;
   const advancePercent = advanceRequired
-    ? Math.max(0, Math.min(Number(method.advancePaymentPercent) || 0, 100))
+    ? Math.max(0, Math.min(Number(global.percent) || 0, 100))
     : 0;
 
   /**
@@ -934,6 +1014,15 @@ export async function createOrder(
       _id: futureOrderId,
       customer: customerId,
       /**
+       * The "pending" step's timestamp.
+       *
+       * Written HERE, in the insert, because the moment the document is
+       * created IS the moment the customer placed the order. The
+       * storefront falls back to `createdAt` for orders created before
+       * this field existed.
+       */
+      placedAt: new Date(),
+      /**
        * Immutable snapshot of the guest buyer's details. Written only for
        * guest orders — for registered customers the `User` account IS the
        * source of truth and no snapshot is needed.
@@ -1036,6 +1125,46 @@ export async function createOrder(
  *  Status transitions
  * ------------------------------------------------------------------ */
 
+/**
+ * The field that records WHEN a given status was reached.
+ *
+ * A FIXED FIELD PER STATUS (rather than a `statusHistory` array) so
+ * the storefront reads a step's time with one predictable key and the
+ * backend writes it with one `$set` key.
+ *
+ * `pending` is not here — its time is `placedAt`, written at creation,
+ * because "pending" is not a transition anybody performs; it is simply
+ * where every order starts.
+ */
+const STATUS_TIMESTAMP_FIELD: Partial<Record<OrderStatus, string>> = {
+  confirmed: 'confirmedAt',
+  processing: 'processingAt',
+  shipped: 'shippedAt',
+  delivered: 'deliveredAt',
+  cancelled: 'cancelledAt',
+  returned: 'returnedAt',
+};
+
+/**
+ * Build the `$set` payload for a status transition.
+ *
+ * The status AND its timestamp go into the SAME `findOneAndUpdate`,
+ * so the two can never disagree — there is no instant where the order
+ * says "shipped" but records no time, and none where a time exists
+ * for a status the order never reached.
+ *
+ * A status is reachable at most ONCE (`ORDER_STATUS_TRANSITIONS` is a
+ * DAG with no cycles and no re-entry), so an unconditional stamp is
+ * safe: a duplicate transition is rejected by the transition validation
+ * before it ever reaches this function.
+ */
+function buildStatusSet(next: OrderStatus, now: Date): Record<string, unknown> {
+  const set: Record<string, unknown> = { orderStatus: next };
+  const field = STATUS_TIMESTAMP_FIELD[next];
+  if (field) set[field] = now;
+  return set;
+}
+
 export async function updateOrderStatus(
   id: string,
   next: OrderStatus,
@@ -1051,6 +1180,16 @@ export async function updateOrderStatus(
       `Cannot transition order from ${doc.orderStatus} to ${next}`
     );
   }
+
+  /**
+   * ONE timestamp for the whole transition.
+   *
+   * The status and its time are written together, so they can never
+   * disagree; and the inventory-reversal note below — which carries its
+   * own timestamp inside the inventory log — cannot drift from the
+   * status stamp either.
+   */
+  const now = new Date();
 
   /* Reverse inventory on transitions to cancelled / returned — exactly once.
    *
@@ -1078,9 +1217,19 @@ export async function updateOrderStatus(
 
     // Someone else already claimed the reversal — do not restore twice.
     if (!claimed) {
+      /**
+       * This path STILL stamps the status timestamp.
+       *
+       * It exists because two concurrent cancels raced and one of them
+       * won the inventory-reversal claim. The loser still performs the
+       * status write — and it must carry the timestamp too, or the
+       * order could end up `cancelled` with no `cancelledAt`, and the
+       * customer's timeline would be missing the moment the order
+       * ended.
+       */
       const updated = (await Order.findOneAndUpdate(
         { _id: id },
-        { $set: { orderStatus: next } },
+        { $set: buildStatusSet(next, now) },
         { new: true, runValidators: true }
       )
         .lean()
@@ -1120,7 +1269,7 @@ export async function updateOrderStatus(
 
   const updated = (await Order.findOneAndUpdate(
     { _id: id },
-    { $set: { orderStatus: next } },
+    { $set: buildStatusSet(next, now) },
     { new: true, runValidators: true }
   )
     .lean()
@@ -1170,12 +1319,95 @@ export async function cancelOrder(
   return updateOrderStatus(id, 'cancelled', actorId, reason);
 }
 
+/**
+ * Resolve the advance rule that applies to an order RIGHT NOW.
+ *
+ * The per-order override wins over the store-wide rule — it is the
+ * admin's explicit decision for THIS order. An override of `0` means
+ * "no advance for this order"; `null` means "follow the global rule".
+ */
+function resolveAdvanceConfig(
+  override: number | null | undefined,
+  global: AdvanceConfig
+): AdvanceConfig {
+  if (override === null || override === undefined) return global;
+  return { required: override > 0, percent: override };
+}
+
+/**
+ * Admin edit of an order's details.
+ *
+ * Two things can invalidate the frozen payment snapshot:
+ *
+ *   - the order's PAYMENT METHOD changed, or
+ *   - the admin set a per-order advance override.
+ *
+ * In both cases the snapshot is REBUILT so the order's account details
+ * and its advance terms always describe the same payment method. Leaving
+ * a stale snapshot behind is what previously let an order show the new
+ * method's account number next to the old method's advance terms.
+ *
+ * The rebuild uses the order's EXISTING total — the admin is adjusting
+ * payment terms, not re-pricing the order.
+ *
+ * NOTE: if the confirmation email was already sent, it still quotes the
+ * old terms. The email is not re-sent automatically (that would re-spam
+ * the customer without the admin asking); the admin panel warns instead.
+ */
 export async function updateOrderDetails(
   id: string,
   input: Record<string, unknown>
 ): Promise<PublicOrder> {
-  const set = pickWritable(input, WRITABLE_ORDER_KEYS);
-  if (Object.keys(set).length === 0) return getOrderById(id);
+  const picked = pickWritable(input, WRITABLE_ORDER_KEYS);
+  if (Object.keys(picked).length === 0) return getOrderById(id);
+
+  /**
+   * The update payload. It starts as the whitelisted admin fields and may
+   * also carry a REBUILT payment snapshot, which is not itself an
+   * admin-writable field — it is derived, never accepted from the body.
+   */
+  const set: Record<string, unknown> = { ...picked };
+
+  const existing = (await Order.findById(id).lean().exec()) as OrderDoc | null;
+  if (!existing) throw ApiError.notFound('Order not found');
+
+  /**
+   * The method the order had BEFORE this edit, and the one it will have
+   * after. `undefined` means "no payment method", which has no snapshot.
+   */
+  const existingMethodId = existing.paymentMethod
+    ? String(existing.paymentMethod)
+    : undefined;
+  const nextMethodId =
+    'paymentMethod' in set
+      ? ((set.paymentMethod as string | null) ?? undefined)
+      : existingMethodId;
+
+  /**
+   * The effective override after the edit. `null` clears an override and
+   * hands the order back to the store-wide rule.
+   */
+  const nextOverride =
+    'advancePaymentPercentOverride' in set
+      ? ((set.advancePaymentPercentOverride as number | null) ?? null)
+      : (existing.advancePaymentPercentOverride ?? null);
+
+  const methodChanged = nextMethodId !== existingMethodId;
+  const overrideChanged =
+    (nextOverride ?? null) !== (existing.advancePaymentPercentOverride ?? null);
+
+  /* The payment terms only need rebuilding when something that feeds
+   * them actually changed. */
+  if (methodChanged || overrideChanged) {
+    const global = await getGlobalAdvanceConfig();
+    const snapshot = await buildPaymentSnapshot(
+      nextMethodId,
+      existing.total,
+      resolveAdvanceConfig(nextOverride, global)
+    );
+    set.paymentSnapshot = snapshot ?? null;
+  }
+
   const updated = (await Order.findOneAndUpdate(
     { _id: id },
     { $set: set },

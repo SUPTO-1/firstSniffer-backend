@@ -24,9 +24,13 @@ const WRITABLE_SETTINGS_KEYS = [
   'lowStockDefaultMl',
   'orderNumberPrefix',
   'invoicePrefix',
+  'advancePaymentRequired',
+  'advancePaymentPercent',
   'featuredCount',
   'newArrivalCount',
   'bestSellerCount',
+  'topRatedCount',
+  'comboCount',
   'discountEnabled',
   'discountCtaHref',
   'discountEyebrow',
@@ -67,9 +71,23 @@ export function toPublicSettings(doc: unknown): PublicSettings {
   const lowStockDefaultMl = (raw.lowStockDefaultMl as number) ?? 30;
   const orderNumberPrefix = (raw.orderNumberPrefix as string) ?? 'FS';
   const invoicePrefix = (raw.invoicePrefix as string) ?? 'INV';
+  /**
+   * The store-wide advance rule. The defaults mirror the Mongoose
+   * schema, so a settings document written before these fields existed
+   * still produces "no advance required" rather than an undefined value
+   * the storefront would have to guess at.
+   */
+  const advancePaymentRequired = (raw.advancePaymentRequired as boolean) ?? false;
+  const advancePaymentPercent = (raw.advancePaymentPercent as number) ?? 0;
   const featuredCount = (raw.featuredCount as number) ?? 8;
   const newArrivalCount = (raw.newArrivalCount as number) ?? 8;
   const bestSellerCount = (raw.bestSellerCount as number) ?? 8;
+  /* These two defaults mirror the Mongoose schema's defaults, so a
+   * settings document written before these fields existed still produces a
+   * sensible, non-zero count through the public API instead of an
+   * undefined one the storefront would have to guess at. */
+  const topRatedCount = (raw.topRatedCount as number) ?? 7;
+  const comboCount = (raw.comboCount as number) ?? 4;
   const heroImage = toMediaRef(raw.heroImage);
   const discountImage = toMediaRef(raw.discountImage);
   const discountEnabled = (raw.discountEnabled as boolean) ?? true;
@@ -131,11 +149,15 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     orders: {
       orderNumberPrefix,
       invoicePrefix,
+      advancePaymentRequired,
+      advancePaymentPercent,
     },
     homepage: {
       featuredCount,
       newArrivalCount,
       bestSellerCount,
+      topRatedCount,
+      comboCount,
       heroImage,
       discountImage,
       discountEnabled,
@@ -174,6 +196,10 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     featuredCount,
     newArrivalCount,
     bestSellerCount,
+    topRatedCount,
+    comboCount,
+    advancePaymentRequired,
+    advancePaymentPercent,
     heroImage,
     discountImage,
     discountEnabled,
@@ -208,6 +234,38 @@ export async function getSettings(): Promise<PublicSettings> {
 }
 
 /**
+ * Enforce the advance-payment invariant at the SERVICE layer.
+ *
+ * The HTTP route validates this through the Zod schema, but the service
+ * is reachable from other places too — a seed script, an admin job, a
+ * future internal caller. A single unguarded write path would let the
+ * store end up configured as "advance required, 0%", which contradicts
+ * itself: the toggle says money is due up front while the percentage
+ * says nothing is.
+ *
+ * Failing loudly at the service boundary means the invalid state can
+ * never be persisted, however the write was attempted.
+ */
+function assertValidAdvanceConfig(input: {
+  advancePaymentRequired?: boolean;
+  advancePaymentPercent?: number;
+}): void {
+  if (input.advancePaymentRequired !== true) return;
+
+  const percent = Number(input.advancePaymentPercent ?? 0);
+  if (!Number.isFinite(percent) || percent <= 0) {
+    throw ApiError.badRequest(
+      'Advance payment percentage must be greater than 0'
+    );
+  }
+  if (percent > 100) {
+    throw ApiError.badRequest(
+      'Advance payment percentage cannot be greater than 100'
+    );
+  }
+}
+
+/**
  * Updates the singleton. Uses `pickWritable` so unknown keys are dropped.
  * For nested image refs (`storeLogo` / `storeFavicon`) we compare the
  * incoming `fileId` to the existing one and fire-and-forget delete the
@@ -227,6 +285,29 @@ export async function updateSettings(
     input,
     WRITABLE_SETTINGS_KEYS
   );
+
+  /**
+   * The advance invariant is checked against the MERGED result, not just
+   * the incoming fields.
+   *
+   * A partial update can create an invalid state in two ways:
+   *
+   *   - The admin turns the toggle ON but sends no percentage. The
+   *     existing percentage (0) applies, so the store would claim an
+   *     advance is required while demanding none.
+   *   - The admin leaves the toggle ON and sends a percentage of 0.
+   *
+   * Merging first means both are caught, and a partial update that does
+   * not touch the advance fields at all is unaffected.
+   */
+  assertValidAdvanceConfig({
+    advancePaymentRequired:
+      (set.advancePaymentRequired as boolean | undefined) ??
+      existing.advancePaymentRequired,
+    advancePaymentPercent:
+      (set.advancePaymentPercent as number | undefined) ??
+      existing.advancePaymentPercent,
+  });
 
   /* ----- Nested image refs ----- */
   if (input.storeLogo && typeof input.storeLogo === 'object') {

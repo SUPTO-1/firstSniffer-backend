@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import * as service from './user.service';
 import * as orderService from '../order/order.service';
+import * as reviewService from '../review/review.service';
 import { sendResponse } from '../../utils/sendResponse';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { ApiError } from '../../utils/ApiError';
@@ -62,5 +63,21 @@ export const listMyOrders = asyncHandler(async (req: Request, res: Response) => 
   const userId = getUserId(req);
   const query: Record<string, unknown> = { ...req.query, customer: userId };
   const data = await orderService.listOrders(query);
+
+  /**
+   * Tell the storefront which order lines this customer has ALREADY
+   * reviewed, so it can show a "Write a review" button only where one is
+   * still due. The server computes this — the client never guesses.
+   */
+  const orderIds = data.results.map((o) => o.id);
+  const reviewed = await reviewService.getReviewedItemKeys(userId, orderIds);
+  for (const order of data.results) {
+    const keys = (order.items ?? []).flatMap((item) => {
+      const key = `${item.product.id}:${item.size}`;
+      return reviewed.has(key) ? [key] : [];
+    });
+    order.reviewedItemKeys = keys;
+  }
+
   return sendResponse(res, { message: 'My orders fetched', data });
 });

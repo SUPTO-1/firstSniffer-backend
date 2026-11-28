@@ -43,6 +43,28 @@ export const calculatePublicOrder = asyncHandler(
   async (req: Request, res: Response) => {
     const data = await calculateOrder(req.body);
 
-    return sendResponse(res, { message: 'Order preview calculated', data });
+    /**
+     * Strip the internal inventory depth before it goes out.
+     *
+     * `calculateOrder` returns `availableMl` on every line — the exact
+     * millilitres left in the product's pool. That figure is a SELLER's
+     * number: it says how deep the stock is, and publishing it turns the
+     * shop into a spreadsheet. It also reads as an invitation to wait for
+     * a discount when the pool runs low.
+     *
+     * The storefront only ever needs the BINARY `inStock` flag, which is
+     * what actually drives the disabled state on the buy buttons and the
+     * "Out of Stock" label. So the depth is dropped here, at the public
+     * boundary, and the admin preview (`POST /api/orders/calculate`, which
+     * is admin-only) keeps the full picture for the seller.
+     */
+    const items = (data.items ?? []).map(
+      ({ availableMl: _availableMl, ...item }) => item
+    );
+
+    return sendResponse(res, {
+      message: 'Order preview calculated',
+      data: { ...data, items },
+    });
   }
 );

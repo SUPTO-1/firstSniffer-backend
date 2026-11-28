@@ -9,11 +9,12 @@ import { deleteImageKitFile } from '../imagekit/imagekit.service';
 import { pickWritable } from '../_shared/pickWritable';
 import type {
   IProduct,
+  IProductFaq,
   IProductImage,
   IProductVariant,
   PublicProduct,
 } from './product.interface';
-import { PRODUCT_QUERY_CONFIG } from './product.interface';
+import { MAX_PRODUCT_FAQS, PRODUCT_QUERY_CONFIG } from './product.interface';
 
 // ----- Populate helpers (first `ref:`/`populate()` precedent in the codebase) -----
 //
@@ -72,6 +73,30 @@ function normalizeAliases(input: unknown): string[] {
   return input.map((v) => String(v).trim()).filter(Boolean);
 }
 
+/**
+ * Normalises the FAQ list coming off a document or out of a request body.
+ *
+ * Two jobs:
+ *   1. Drop anything that is not a usable question/answer pair. A half
+ *      filled row (question typed, answer still empty) must not reach the
+ *      storefront — it would render as an accordion with nothing in it.
+ *   2. Cap the list at `MAX_PRODUCT_FAQS`. Truncating is deliberate rather
+ *      than rejecting: the cap is a product rule, not a data error, and
+ *      silently keeping the first three is kinder than refusing the whole
+ *      save over a fourth row.
+ */
+function normalizeFaqs(input: unknown): IProductFaq[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((v): v is Record<string, unknown> => typeof v === 'object' && v !== null)
+    .map((v) => ({
+      question: String(v.question ?? '').trim(),
+      answer: String(v.answer ?? '').trim(),
+    }))
+    .filter((v) => v.question.length > 0 && v.answer.length > 0)
+    .slice(0, MAX_PRODUCT_FAQS);
+}
+
 // Convert a `string | ObjectId` value to its stringified form for the public API.
 function toId(v: unknown): string {
   if (!v) return '';
@@ -120,6 +145,7 @@ export function toPublicProduct(doc: unknown): PublicProduct {
       middle: pickPopulatedArray(raw.notes?.middle ?? []),
       base: pickPopulatedArray(raw.notes?.base ?? []),
     },
+    faqs: normalizeFaqs(raw.faqs),
     gender: (raw.gender as PublicProduct['gender']) ?? 'unisex',
     seasons: pickPopulatedArray(raw.seasons ?? []),
     occasions: pickPopulatedArray(raw.occasions ?? []),
@@ -150,7 +176,13 @@ export function toPublicProduct(doc: unknown): PublicProduct {
 // ----- Service functions -----
 
 export async function createProduct(input: Partial<IProduct>): Promise<PublicProduct> {
-  const doc = await Product.create(input);
+  /* Normalise the FAQ list on the way IN so a create and an update behave
+   * identically — same cap, same "drop the incomplete rows" rule. */
+  const payload: Partial<IProduct> = { ...input };
+  if ('faqs' in payload) {
+    payload.faqs = normalizeFaqs(payload.faqs);
+  }
+  const doc = await Product.create(payload);
   const populated = await Product.findById(doc._id).populate(POPULATE_SINGLE);
   return toPublicProduct(populated);
 }
@@ -210,6 +242,7 @@ const WRITABLE_PRODUCT_KEYS = [
   'genres',
   'description',
   'notes',
+  'faqs',
   'gender',
   'seasons',
   'occasions',
@@ -235,6 +268,14 @@ export async function updateProduct(
     input as Record<string, unknown>,
     WRITABLE_PRODUCT_KEYS
   );
+
+  /* Normalise the FAQ list on the way IN, not just on the way out. The
+   * Mongoose validator would reject a fourth entry outright; trimming here
+   * means an over-long list is capped rather than failing the whole save. */
+  if ('faqs' in set) {
+    (set as Record<string, unknown>).faqs = normalizeFaqs(set.faqs);
+  }
+
   const doc = await Product.findOneAndUpdate(
     { _id: id, deletedAt: null },
     { $set: set },

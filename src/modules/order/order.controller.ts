@@ -6,6 +6,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { ApiError } from '../../utils/ApiError';
 import { sendOrderConfirmationEmail } from '../email/orderConfirmation.service';
 import { resendOrderConfirmationEmail } from '../email/orderConfirmation.service';
+import { dispatchOrderStatusEmail } from '../email/orderStatus.service';
 
 export const listOrders = asyncHandler(async (req: Request, res: Response) => {
   const data = await service.listOrders(req.query as Record<string, unknown>);
@@ -105,6 +106,24 @@ export const updateStatus = asyncHandler(async (req: Request, res: Response) => 
     actorId,
     req.body.reason
   );
+
+  /**
+   * Notify the customer about a dispatch or a cancellation.
+   *
+   * FIRE-AND-FORGET, for the same reasons the confirmation email is:
+   * the transition is already committed, so an email failure can never
+   * undo it, and the admin's response must not wait for the provider.
+   *
+   * The email is chosen from the status the order ENDED UP in
+   * (`data.orderStatus`), not the requested one — so a transition that
+   * was rejected by the validation sends nothing at all.
+   */
+  void dispatchOrderStatusEmail(data.id, data.orderStatus, {
+    reason: req.body.reason,
+  }).catch(() => {
+    // Already logged inside the helper — nothing to do here.
+  });
+
   return sendResponse(res, { message: 'Order status updated', data });
 });
 
@@ -125,6 +144,21 @@ export const cancelOrder = asyncHandler(async (req: Request, res: Response) => {
     actorId,
     req.body.reason
   );
+
+  /**
+   * The cancellation notice.
+   *
+   * `service.cancelOrder` funnels into `updateOrderStatus`, so the
+   * status IS `cancelled` here. The email service's atomic claim
+   * guarantees that even if this handler and `updateStatus` were both
+   * reached for the same order, only ONE cancellation notice goes out.
+   */
+  void dispatchOrderStatusEmail(data.id, data.orderStatus, {
+    reason: req.body.reason,
+  }).catch(() => {
+    // Already logged inside the helper — nothing to do here.
+  });
+
   return sendResponse(res, { message: 'Order cancelled', data });
 });
 
