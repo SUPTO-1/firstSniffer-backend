@@ -11,6 +11,7 @@ import {
   type TaxonomyFixture,
 } from './harness';
 import { Review } from '../modules/review/review.model';
+import { Order } from '../modules/order/order.model';
 import { Product } from '../modules/product/product.model';
 import { User } from '../modules/user/user.model';
 import mongoose from 'mongoose';
@@ -95,8 +96,64 @@ async function makeReview(overrides: Record<string, unknown> = {}) {
     password: 'hashed-password',
   });
 
+  /**
+   * The product this review is about. It may be overridden so the same
+   * helper can build a review of the second product.
+   */
+  const reviewProduct =
+    (overrides.product as mongoose.Types.ObjectId | undefined) ?? productId;
+
+  /**
+   * A product review is written AGAINST an order — the order proves the
+   * customer bought the item, and it is part of the dedupe key, so the
+   * same product in two orders earns two reviews.
+   *
+   * The schema enforces this shape on direct DB writes too (the
+   * `pre('validate')` hook), so the fixture has to carry it — a review
+   * with no order and no size is rejected before it ever reaches the
+   * endpoint under test.
+   */
+  const order = await Order.create({
+    customer: customer._id,
+    orderSource: 'online',
+    items: [
+      {
+        product: reviewProduct,
+        size: '10ml',
+        quantity: 1,
+        millilitres: 10,
+        unitPrice: 1200,
+        totalPrice: 1200,
+        productSnapshot: {
+          name: 'Sauvage',
+          slug: 'sauvage',
+          image: { url: '', fileId: '' },
+        },
+      },
+    ],
+    subtotal: 1200,
+    shippingCharge: 0,
+    total: 1200,
+    shippingAddress: {
+      label: 'Home',
+      district: 'Dhaka',
+      area: 'Dhanmondi',
+      address: 'Test address',
+    },
+  });
+
+  /**
+   * The dedupe key is ALWAYS computed by the server; a client-supplied one
+   * is never trusted. The fixture builds the same shape the service does,
+   * with a unique order per review so the unique index is satisfied.
+   */
+  const dedupeKey = `p:${order._id}:${reviewProduct}:10ml`;
+
   return Review.create({
-    product: productId,
+    kind: 'product',
+    product: reviewProduct,
+    order: order._id,
+    size: '10ml',
     customer: customer._id,
     rating: 5,
     title: 'Superb scent',
@@ -104,6 +161,7 @@ async function makeReview(overrides: Record<string, unknown> = {}) {
     images: [{ url: 'https://img.test/review.jpg', fileId: 'file_r' }],
     status: 'approved',
     isActive: true,
+    dedupeKey,
     ...overrides,
   });
 }

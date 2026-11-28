@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { ApiError } from '../utils/ApiError';
 
 /**
- * Tiny in-process IP rate limiter. Adequate for protecting a single
+ * Tiny in-process rate limiter. Adequate for protecting a single
  * expensive endpoint (e.g. ImageKit auth) from a runaway admin session.
  *
  * For multi-instance deploys, swap this for Redis-backed counting.
@@ -18,19 +18,35 @@ const buckets = new Map<string, Bucket>();
 interface Options {
   /** Window length in milliseconds. */
   windowMs: number;
-  /** Max requests allowed per IP within the window. */
+  /** Max requests allowed per key within the window. */
   max: number;
+  /**
+   * How a request is attributed to a bucket.
+   *
+   * WHY THIS IS CONFIGURABLE: the default is the client IP, which is
+   * right for a single expensive endpoint. It is WRONG for a
+   * customer-facing write endpoint, because a whole carrier-grade NAT or
+   * campus network shares one public IP — so "10 requests per IP" really
+   * means "10 requests for the entire network", and unrelated customers
+   * block each other.
+   *
+   * A caller can therefore attribute the request to something that
+   * identifies the ACTUAL customer (a signed-in user id, a session
+   * token) and keep the flood protection while dropping the collateral
+   * damage.
+   */
+  keyBy?: (req: Request) => string;
 }
 
 export function rateLimiter(opts: Options) {
-  const { windowMs, max } = opts;
+  const { windowMs, max, keyBy } = opts;
   return (req: Request, res: Response, next: NextFunction): void => {
-    const ip = req.ip ?? 'unknown';
+    const key = keyBy ? keyBy(req) : (req.ip ?? 'unknown');
     const now = Date.now();
-    const bucket = buckets.get(ip);
+    const bucket = buckets.get(key);
 
     if (!bucket || bucket.resetAt <= now) {
-      buckets.set(ip, { count: 1, resetAt: now + windowMs });
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
       return next();
     }
     if (bucket.count >= max) {

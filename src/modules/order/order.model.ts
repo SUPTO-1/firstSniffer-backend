@@ -218,6 +218,22 @@ const OrderSchema = new Schema<OrderDoc>(
     couponRef: { type: Schema.Types.ObjectId, ref: 'Coupon', default: null },
 
     shippingCharge: { type: Number, required: true, min: 0, default: 0 },
+    /**
+     * The delivery zone this order was QUOTED and charged on.
+     *
+     * Frozen alongside `shippingCharge` so the charge can always be
+     * explained: given the zone, the shipping figure is reproducible, and
+     * the customer can be shown the same rate they were quoted at
+     * checkout — even if the admin later changes the zone prices.
+     *
+     * `inside-ctg` = Chattogram city and its suburbs (the cheaper rate).
+     * `outside-ctg` = every other district (the standard rate).
+     */
+    shippingZone: {
+      type: String,
+      enum: ['inside-ctg', 'outside-ctg'],
+      default: 'outside-ctg',
+    },
     total: { type: Number, required: true, min: 0 },
     /** Running sum of all `OrderPayment` records. Updated by the
      *  record-payment endpoint and by the manual flip to `'paid'`. */

@@ -105,6 +105,30 @@ export const createOrderSchema = z
     items: z.array(orderItemInput).min(1, 'At least one line is required'),
     combos: z.array(orderComboItemInput).optional(),
     shippingAddress: shippingAddressInput,
+    /**
+     * The delivery zone the customer was QUOTED.
+     *
+     * WHY THIS EXISTS: the checkout page prices the cart from the delivery
+     * zone the customer picked (a radio: "Inside Chattogram" / "All other
+     * districts"), and the order-preview endpoint prices it from that same
+     * zone. But without this field the order-creation path had to RE-DERIVE
+     * the zone from the district string in the address — and the two can
+     * disagree, because the checkout has TWO independent controls (a zone
+     * radio AND a city dropdown).
+     *
+     * A customer who ticked "Inside Chattogram" but whose city is Dhaka
+     * was quoted ৳60 delivery and charged ৳120. Since the advance is a
+     * share of the total, they were also told to send a different advance
+     * than the order recorded — which then failed manual payment
+     * verification as an under-paid order.
+     *
+     * So the customer's actual choice travels with the order, and the
+     * server charges them what they were quoted.
+     *
+     * Optional: admin-entered orders have no zone radio, and those fall
+     * back to deriving the zone from the district.
+     */
+    shippingZone: shippingZoneEnum.optional(),
     paymentMethod: objectId.optional(),
     couponCode: z
       .string()

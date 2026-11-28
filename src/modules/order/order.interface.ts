@@ -2,7 +2,7 @@ import type { Document, Types } from 'mongoose';
 import type { QueryConfig } from '../../utils/queryBuilder';
 import type { PublicUser } from '../user/user.interface';
 import type { PublicPaymentMethod } from '../paymentMethod/paymentMethod.interface';
-import type { ProductSize } from '../_shared/validation';
+import type { ProductSize, ShippingZoneId } from '../_shared/validation';
 
 export type OrderStatus =
   | 'pending'
@@ -169,6 +169,13 @@ export interface IOrder {
   couponCode?: string | null;
   couponRef?: Types.ObjectId | null;
   shippingCharge: number;
+  /**
+   * The delivery zone the order was quoted and charged on.
+   *
+   * `'inside-ctg'` = Chattogram city and its suburbs (the cheaper
+   * rate); `'outside-ctg'` = every other district.
+   */
+  shippingZone: ShippingZoneId;
   total: number;
   paidAmount: number;
   paymentMethod?: Types.ObjectId | null;
@@ -315,6 +322,12 @@ export interface PublicOrder {
   discount: number;
   couponCode?: string | null;
   shippingCharge: number;
+  /**
+   * The delivery zone this order was priced on. Exposed so the storefront
+   * receipt and the admin order dialog can show the rate the customer was
+   * quoted, not just the amount.
+   */
+  shippingZone: ShippingZoneId;
   total: number;
   paymentMethod?: PublicPaymentMethod | null;
   paymentStatus: PaymentStatus;

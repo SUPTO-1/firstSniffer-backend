@@ -36,7 +36,42 @@ export async function connectDatabase(): Promise<typeof mongoose> {
   connecting = mongoose
     .connect(env.mongoUri, {
       serverSelectionTimeoutMS: 10_000,
-      maxPoolSize: 10,
+      /**
+       * THE CONNECTION POOL IS THE BACKEND'S REAL CONCURRENCY LIMIT.
+       *
+       * Every request that touches the database holds a pooled
+       * connection for the length of its query. So the number of
+       * requests that can be in flight at once is capped here — the
+       * rest queue, and the queue is what the customer feels as
+       * latency.
+       *
+       * At 10 connections, a load test with 100 concurrent users had
+       * ten times as many requests queueing as could be served, and the
+       * queue was long enough for the client to start dropping
+       * connections (ECONNRESET / ECONNREFUSED) rather than merely
+       * waiting.
+       *
+       * 50 comfortably covers the storefront's real traffic on a single
+       * instance: each request holds a connection for a few
+       * milliseconds, so 50 connections can serve several hundred
+       * requests per second. The cost is a handful of extra sockets on
+       * the Mongo server, which is not a constraint for a store of this
+       * size.
+       */
+      maxPoolSize: 50,
+      /**
+       * The default `minPoolSize` is 0, which means the pool starts
+       * EMPTY and opens connections as demand arrives — so the first
+       * burst of traffic after a quiet period pays the TCP + handshake
+       * cost for every connection at once. Keeping a few warm removes
+       * that spike.
+       */
+      minPoolSize: 5,
+      /**
+       * A request that cannot get a connection in this long gets a
+       * clear error instead of hanging until the client gives up.
+       */
+      waitQueueTimeoutMS: 10_000,
       autoIndex: env.nodeEnv !== 'production',
     })
     .then((m) => m)

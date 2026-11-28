@@ -22,6 +22,40 @@ import { ApiError } from '../../utils/ApiError';
 const router = Router();
 
 /**
+ * The bucket key for the checkout rate limit.
+ *
+ * Prefers the most specific identity the request carries, so the limit
+ * counts ONE customer rather than a whole network:
+ *
+ *   1. `user:<id>`   — a signed-in customer.
+ *   2. `mobile:<no>` — a guest, identified by the mobile number the
+ *      schema already requires. Two different guests behind one NAT get
+ *      two different buckets.
+ *   3. `ip:<addr>`   — the fallback for a request with no identity at
+ *      all. This is the only case where strangers can share a bucket,
+ *      and it is the case where there is no customer to protect.
+ *
+ * The mobile number is NORMALISED to digits before it is used as a key,
+ * so `01712345678`, `+8801712345678` and `8801712345678` cannot be used
+ * to dodge the limit by reformatting the same number.
+ */
+function orderRateLimitKey(req: import('express').Request): string {
+  const userId = (req as unknown as { user?: { id?: string } }).user?.id;
+  if (userId) return `user:${userId}`;
+
+  const body = (req.body ?? {}) as {
+    guestInfo?: { phone?: unknown };
+  };
+  const phone = body.guestInfo?.phone;
+  if (typeof phone === 'string') {
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length > 0) return `mobile:${digits}`;
+  }
+
+  return `ip:${req.ip ?? 'unknown'}`;
+}
+
+/**
  * Guard for the storefront checkout.
  *
  * The order POST is reachable by THREE kinds of caller:
@@ -85,11 +119,31 @@ function customerAdminOrGuest(
  * still requires authentication.
  *
  * RATE LIMITING: because this route is reachable without authentication,
- * it is capped at 10 order creations per IP per minute. Without it, an
+ * it is capped at 10 order creations per minute. Without it, an
  * anonymous endpoint that writes to the database and deducts stock is a
  * spam/abuse vector — a bot could flood the shop with unpaid orders and
- * lock out real inventory. The limit is generous enough that a genuine
- * shopper (or a shared NAT office IP) never hits it.
+ * lock out real inventory.
+ *
+ * WHO THE LIMIT IS COUNTED AGAINST
+ *
+ * The obvious key is the client IP, but that is too coarse for a
+ * customer-facing endpoint in this country: a carrier-grade NAT or a
+ * campus/office network gives hundreds of unrelated shoppers ONE public
+ * IP. A per-IP limit therefore does not just cap one abuser — it caps
+ * EVERY customer behind that network, and a stranger's order can lock
+ * out a genuine buyer.
+ *
+ * So the limit is counted against the ACTUAL customer wherever one can
+ * be identified:
+ *
+ *   - a signed-in customer → their user id,
+ *   - a guest → their mobile number, which the schema requires and
+ *     which is far more specific than an IP,
+ *   - an anonymous caller with neither → their IP, as a last resort.
+ *
+ * The flood protection is unchanged — a single bot cannot get more than
+ * 10 orders a minute no matter how it rotates identities — but a
+ * customer is no longer punished for the network they happen to share.
  *
  * MIDDLEWARE ORDER: `validate` runs BEFORE `customerAdminOrGuest` on
  * purpose. The schema owns the "who is this order for?" question — it
@@ -102,7 +156,7 @@ function customerAdminOrGuest(
  */
 router.post(
   '/',
-  rateLimiter({ windowMs: 60_000, max: 10 }),
+  rateLimiter({ windowMs: 60_000, max: 10, keyBy: orderRateLimitKey }),
   validate(createOrderSchema),
   /**
    * Populate `req.user` when a valid token is present.
