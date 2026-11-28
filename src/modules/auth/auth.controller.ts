@@ -110,6 +110,36 @@ export const me = asyncHandler(async (req: Request, res: Response) => {
 });
 
 /**
+ * The session probe.
+ *
+ * "Who am I, if anyone?" — and the honest answer to that question is
+ * NOT an error when the answer is "nobody". Every page in the storefront
+ * asks it on mount, so answering 401 for anonymous visitors painted a
+ * red line in the console of every public page.
+ *
+ * So: 200 with `data: null` for a guest, 200 with the profile for a
+ * signed-in customer.
+ *
+ * A cookie that is present but no longer resolves to a user (the
+ * account was deleted, or the user document is gone) is treated as
+ * anonymous — not as a failure. The storefront should degrade to guest,
+ * not break.
+ */
+export const session = asyncHandler(async (req: Request, res: Response) => {
+  if (!req.user?.id) {
+    return sendResponse(res, { message: 'No active session', data: null });
+  }
+
+  try {
+    const user = await service.getCurrentUser(req.user.id);
+    return sendResponse(res, { message: 'Authenticated', data: user });
+  } catch {
+    /* The token is valid but the user behind it is gone. */
+    return sendResponse(res, { message: 'No active session', data: null });
+  }
+});
+
+/**
  * Ask for a password-reset code.
  *
  * The response is deliberately IDENTICAL whether or not the address is on

@@ -123,8 +123,11 @@ const ReviewSchema = new Schema<ReviewDoc>(
  *
  * The key is always computed by the server — a client-supplied
  * `dedupeKey` is never trusted.
+ *
+ * The index itself is declared by the field (`dedupeKey: { unique: true }`
+ * above); declaring it again here only produced a "Duplicate schema index"
+ * warning from Mongoose.
  */
-ReviewSchema.index({ dedupeKey: 1 }, { unique: true });
 
 /**
  * Safety net: zod validates at the request boundary, but enforce the

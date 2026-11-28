@@ -181,6 +181,7 @@ export async function toPublicOrder(doc: OrderDoc | null): Promise<PublicOrder> 
     discount: doc.discount,
     couponCode: doc.couponCode ?? null,
     shippingCharge: doc.shippingCharge,
+    shippingZone: doc.shippingZone ?? 'outside-ctg',
     total: doc.total,
     paidAmount: doc.paidAmount ?? 0,
     paymentMethod: paymentMethod ?? null,
@@ -802,6 +803,14 @@ export async function createOrder(
     items: { product: string; size: ProductSize; quantity: number }[];
     combos?: { combo: string; quantity: number }[];
     shippingAddress: { label?: string; district: string; area: string; address: string };
+    /**
+     * The delivery zone the customer was quoted at checkout.
+     *
+     * When present it is AUTHORITATIVE — the order is charged the rate
+     * for this zone. When absent (an admin entering an order by hand) the
+     * zone is derived from the district instead.
+     */
+    shippingZone?: ShippingZoneId;
     paymentMethod?: string;
     couponCode?: string;
     notes?: string;
@@ -864,12 +873,37 @@ export async function createOrder(
   const settings = await Settings.findById('global').lean().exec();
   const inside = settings?.insideCtgCharge ?? 60;
   const outside = settings?.outsideCtgCharge ?? 120;
+
+  /**
+   * THE DELIVERY ZONE THIS ORDER IS PRICED ON.
+   *
+   * THE CUSTOMER'S CHOICE WINS.
+   *
+   * The storefront quotes the order from the delivery-zone radio the
+   * customer ticked ("Inside Chattogram" / "All other districts"), and the
+   * order-preview endpoint prices it from that same zone. The checkout
+   * sends that choice as `shippingZone`, so the order is charged EXACTLY
+   * what the customer was shown.
+   *
+   * Previously the zone was always RE-DERIVED from the district string in
+   * the address. That was wrong, because the checkout has TWO independent
+   * controls: a zone radio and a city dropdown. A customer who ticked
+   * "Inside Chattogram" but whose city is Dhaka was quoted ৳60 delivery
+   * and charged ৳120 — and because the advance is a share of the total,
+   * they were told to send a different advance than the order recorded,
+   * which then failed manual payment verification as an under-paid order.
+   *
+   * The district heuristic below is now only a FALLBACK, for orders that
+   * carry no explicit zone: an admin entering an order by hand has no
+   * zone radio, and the address is the best signal available there.
+   */
   const shippingZone: ShippingZoneId =
-    (input.shippingAddress.district ?? '').toLowerCase().includes('chattogram') ||
+    input.shippingZone ??
+    ((input.shippingAddress.district ?? '').toLowerCase().includes('chattogram') ||
     (input.shippingAddress.district ?? '').toLowerCase().includes('chattagram') ||
     (input.shippingAddress.area ?? '').toLowerCase().includes('ctg')
       ? 'inside-ctg'
-      : 'outside-ctg';
+      : 'outside-ctg');
   const calc = await calculateOrder({
     items: input.items,
     combos: input.combos,
@@ -1059,6 +1093,12 @@ export async function createOrder(
       couponCode: input.couponCode?.toUpperCase() ?? null,
       couponRef,
       shippingCharge,
+      /**
+       * The zone the order was quoted AND charged on, frozen so the
+       * delivery figure stays explainable after the admin edits the
+       * zone rates.
+       */
+      shippingZone,
       total: calc.total,
       paidAmount: 0,
       paymentMethod: input.paymentMethod ?? null,
