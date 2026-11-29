@@ -4,6 +4,7 @@ import type { OrderDoc } from '../order/order.interface';
 import { getPaymentTerms } from '../order/order.service';
 import { buildOrderConfirmationEmail, type OrderEmailPayload } from './email.templates';
 import { sendEmail } from './email.service';
+import { getStoreAddress } from './storeAddress';
 
 /**
  * The order confirmation email.
@@ -205,6 +206,17 @@ export async function sendOrderConfirmationEmail(
     const resolved = buildOrderEmailPayload(order);
     if (!resolved) return { sent: false, reason: 'no-recipient' };
     const { email, payload } = resolved;
+
+    /**
+     * The store's address for the email header — the admin's
+     * `settings.contactAddress`, which is the same value the storefront
+     * footer shows. Read here rather than inside `buildOrderEmailPayload`
+     * so that builder stays a pure, synchronous function.
+     *
+     * `getStoreAddress` never throws: if the settings read fails, the
+     * email still goes out with the built-in fallback address.
+     */
+    payload.storeAddress = await getStoreAddress();
 
     /* (4) CLAIM THE SEND.
      *

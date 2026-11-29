@@ -7,6 +7,7 @@ import {
   type OrderStatusEmailPayload,
 } from './email.templates';
 import { sendEmail } from './email.service';
+import { getStoreAddress } from './storeAddress';
 
 /**
  * The dispatch and cancellation emails.
@@ -219,6 +220,17 @@ export async function sendOrderStatusEmail(
     const resolved = buildOrderStatusEmailPayload(order);
     if (!resolved) return { sent: false, reason: 'no-recipient' };
     const { email, payload } = resolved;
+
+    /**
+     * The store's address for the email header — the admin's
+     * `settings.contactAddress`, the same value the storefront footer
+     * shows. Read here rather than inside `buildOrderStatusEmailPayload`
+     * so that builder stays a pure, synchronous function.
+     *
+     * `getStoreAddress` never throws: if the settings read fails, the
+     * email still goes out with the built-in fallback address.
+     */
+    payload.storeAddress = await getStoreAddress();
 
     /* (4) CLAIM THE SEND.
      *

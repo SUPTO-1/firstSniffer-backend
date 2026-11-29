@@ -31,7 +31,24 @@ const BRAND = {
 };
 
 const STORE_NAME = 'First Sniffer';
-const STORE_TAGLINE = 'Authentic luxury decants — hand-filled in Dhaka.';
+
+/**
+ * The store's address, used as the FALLBACK when the admin has not set one.
+ *
+ * WHY A FALLBACK AT ALL
+ * ---------------------
+ * The email header used to carry a hardcoded tagline — "hand-filled in
+ * Dhaka" — which was wrong on two counts: the store is in Chattogram, and
+ * the sentence was baked into the template so no admin could ever change
+ * it. It now reads from `settings.contactAddress`, the same value the
+ * storefront footer uses, so the email and the site always agree.
+ *
+ * This constant is only what shows when that setting is blank. It names
+ * the store's real location, because a fallback that states the wrong city
+ * is worse than no fallback at all.
+ */
+export const FALLBACK_STORE_ADDRESS =
+  'Chashma Hill, East Nasirabad, Chittagong, Bangladesh';
 
 /**
  * Escape a value for interpolation into HTML.
@@ -105,7 +122,18 @@ function layout(options: {
   title: string;
   preheader: string;
   body: string;
+  /**
+   * The store's address, shown in the header.
+   *
+   * Passed in rather than read from a module constant so the caller can
+   * supply the admin's `settings.contactAddress`. Blank falls back to
+   * `FALLBACK_STORE_ADDRESS`.
+   */
+  storeAddress?: string | null;
 }): string {
+  const storeAddress =
+    options.storeAddress?.trim() || FALLBACK_STORE_ADDRESS;
+
   return `<!DOCTYPE html>
 <html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
@@ -142,7 +170,7 @@ function layout(options: {
           <tr>
             <td class="fs-pad" style="padding:28px 32px 20px; border-bottom:1px solid ${BRAND.line};">
               <p style="margin:0; font-family:Georgia,'Times New Roman',serif; font-size:11px; letter-spacing:4px; text-transform:uppercase; color:${BRAND.muted};">${STORE_NAME}</p>
-              <p style="margin:8px 0 0; font-family:Georgia,'Times New Roman',serif; font-size:13px; color:${BRAND.muted};">${escapeHtml(STORE_TAGLINE)}</p>
+              <p style="margin:8px 0 0; font-family:Georgia,'Times New Roman',serif; font-size:13px; color:${BRAND.muted};">${escapeHtml(storeAddress)}</p>
             </td>
           </tr>
 
@@ -253,6 +281,12 @@ export interface OtpEmailPayload {
   otp: string;
   /** Minutes the code stays valid. */
   expiresInMinutes: number;
+  /**
+   * The store's address, shown in the email header.
+   *
+   * Optional: blank falls back to `FALLBACK_STORE_ADDRESS`.
+   */
+  storeAddress?: string | null;
 }
 
 /**
@@ -268,7 +302,7 @@ export function buildOtpEmail(payload: OtpEmailPayload): {
   html: string;
   text: string;
 } {
-  const { name, otp, expiresInMinutes } = payload;
+  const { name, otp, expiresInMinutes, storeAddress } = payload;
 
   const body = `${heading(`Verify your email`)}
 ${paragraph(`Hi ${name}, welcome to ${STORE_NAME}. Enter this code to finish creating your account.`)}
@@ -289,6 +323,7 @@ ${paragraph(
       title: 'Your verification code',
       preheader: `Your ${STORE_NAME} verification code is ${otp}. It expires in ${expiresInMinutes} minutes.`,
       body,
+      storeAddress,
     }),
     text: [
       `Hi ${name},`,
@@ -347,6 +382,12 @@ export interface OrderEmailPayload {
   };
   /** Secure tracking URL. */
   trackingUrl?: string | null;
+  /**
+   * The store's address, shown in the email header.
+   *
+   * Optional: blank falls back to `FALLBACK_STORE_ADDRESS`.
+   */
+  storeAddress?: string | null;
 }
 
 /**
@@ -554,6 +595,7 @@ ${paragraph(
       title: `Order ${p.orderNumber} confirmed`,
       preheader: `Order ${p.orderNumber} confirmed — total ${formatBDT(p.total)}.`,
       body,
+      storeAddress: p.storeAddress,
     }),
     text,
   };
@@ -591,6 +633,12 @@ export interface OrderStatusEmailPayload {
   paidAmount?: number;
   /** The order's payment state at the time of the cancellation. */
   paymentStatus?: string | null;
+  /**
+   * The store's address, shown in the email header.
+   *
+   * Optional: blank falls back to `FALLBACK_STORE_ADDRESS`.
+   */
+  storeAddress?: string | null;
 }
 
 /**
@@ -722,6 +770,7 @@ ${paragraph(
       title: `Order ${p.orderNumber} on its way`,
       preheader: `Order ${p.orderNumber} has shipped — total ${formatBDT(p.total)}.`,
       body,
+      storeAddress: p.storeAddress,
     }),
     text,
   };
@@ -818,6 +867,7 @@ ${paragraph(
       title: `Order ${p.orderNumber} cancelled`,
       preheader: `Order ${p.orderNumber} has been cancelled.`,
       body,
+      storeAddress: p.storeAddress,
     }),
     text,
   };
@@ -836,6 +886,12 @@ export interface PasswordResetEmailPayload {
   resetUrl: string;
   /** Minutes the code stays valid. */
   expiresInMinutes: number;
+  /**
+   * The store's address, shown in the email header.
+   *
+   * Optional: blank falls back to `FALLBACK_STORE_ADDRESS`.
+   */
+  storeAddress?: string | null;
 }
 
 /**
@@ -854,7 +910,7 @@ export function buildPasswordResetEmail(payload: PasswordResetEmailPayload): {
   html: string;
   text: string;
 } {
-  const { name, code, resetUrl, expiresInMinutes } = payload;
+  const { name, code, resetUrl, expiresInMinutes, storeAddress } = payload;
 
   const body = `${heading('Reset your password')}
 ${paragraph(`Hi ${name}, we received a request to reset the password on your ${STORE_NAME} account. Enter this code to choose a new one.`)}
@@ -876,6 +932,7 @@ ${paragraph(
       title: 'Reset your password',
       preheader: `Your ${STORE_NAME} password reset code is ${code}. It expires in ${expiresInMinutes} minutes.`,
       body,
+      storeAddress,
     }),
     text: [
       `Hi ${name},`,

@@ -6,6 +6,7 @@ import { PasswordResetToken } from './passwordReset.model';
 import { normalizeEmail } from './otpChallenge.service';
 import { sendEmail } from '../email/email.service';
 import { buildPasswordResetEmail } from '../email/email.templates';
+import { getStoreAddress } from '../email/storeAddress';
 import { env } from '../../config/env';
 
 /**
@@ -159,6 +160,7 @@ export async function requestPasswordReset(
     code: formatResetCode(code),
     resetUrl: buildResetUrl(code),
     expiresInMinutes: Math.round(PASSWORD_RESET_TTL_MS / 60_000),
+    storeAddress: await getStoreAddress(),
   });
 
   const result = await sendEmail({
