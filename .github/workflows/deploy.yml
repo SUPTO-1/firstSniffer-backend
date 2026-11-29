@@ -1,14 +1,28 @@
 name: Deploy backend
 
-# Three ways in, so nothing slips through:
+# Two ways in, so nothing slips through:
 #   - push to main            -> deploy whatever landed
-#   - a merged PR             -> deploy, with the logs visible on the PR itself
 #   - manual dispatch button  -> re-run a deploy by hand
+#
+# WHY THERE IS NO `pull_request` TRIGGER
+# -------------------------------------
+# This workflow used to fire on `pull_request: [closed]` as well as on a
+# push to `main`. Merging a PR fires BOTH, so every single merge started
+# two deploy jobs that SSH into the same VPS and ran the same build in
+# the same directory at the same time.
+#
+# The duplicate job went red while the primary one succeeded, which made
+# it look like a deploy failure when the deploy had actually worked.
+# The backend is a single `systemctl restart`, so the race there was
+# wasteful rather than destructive — but it burned runner minutes on
+# every merge and produced a false failure signal.
+#
+# The `pull_request` trigger never gave us what it was meant to: it does
+# not run on the PR's own commits, it runs on `main` after the merge, so
+# the logs land on the workflow page rather than on the PR. The
+# `push: main` trigger already covers every merge, exactly once.
 on:
   push:
-    branches: [main]
-  pull_request:
-    types: [closed]
     branches: [main]
   workflow_dispatch:
 
@@ -38,6 +52,12 @@ jobs:
 
           cd /opt/firstsniffer/backend
 
+          # ORDER MATTERS — THE SITE MUST STAY UP IF THE BUILD FAILS.
+          #
+          # Pull and build BEFORE restarting. If `git pull` or `npm run
+          # build` fails, `set -e` aborts and the currently running server
+          # is never touched — the old build keeps serving.
+          #
           # The deploy key is authorised for writing, but `git pull` needs the
           # branch to actually exist on the remote.
           git pull --ff-only origin main
@@ -47,6 +67,9 @@ jobs:
           npm ci
           npm run build
 
+          # Only now, with a freshly built `dist/` on disk, swap in the new
+          # code. `restart` is a single step, so the service can never be
+          # left in the stopped state.
           systemctl restart firstsniffer-backend
           systemctl is-active --quiet firstsniffer-backend
 
