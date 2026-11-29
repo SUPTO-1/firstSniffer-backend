@@ -45,10 +45,43 @@ export const listOrderQuerySchema = masterListQuerySchema.extend({
 
 export const orderIdParamSchema = idParamSchema;
 
+/**
+ * AT LEAST ONE LINE, OF EITHER KIND.
+ *
+ * An order can be made up of individual bottles, of combo bundles, or of
+ * both. The rule is that it must contain SOMETHING to buy — not that it
+ * must contain a product line.
+ *
+ * WHY THIS EXISTS
+ * ---------------
+ * The schema used to say `items.min(1)`. A customer whose bag held only
+ * a bundle — which the storefront explicitly allows, and which the
+ * order service handles correctly — was rejected with "At least one
+ * line is required". The preview request 422'd (and the failure was
+ * swallowed, so the customer saw a client-side estimate instead of the
+ * real price), and the order itself 422'd with a toast.
+ *
+ * So the check is on the COMBINED list: at least one product line OR at
+ * least one bundle. An order with neither is still rejected.
+ */
+const atLeastOneLine = (
+  value: { items?: unknown[]; combos?: unknown[] },
+  ctx: z.RefinementCtx
+) => {
+  const itemCount = Array.isArray(value.items) ? value.items.length : 0;
+  const comboCount = Array.isArray(value.combos) ? value.combos.length : 0;
+  if (itemCount === 0 && comboCount === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'At least one line is required',
+    });
+  }
+};
+
 /* ----- Calculate (preview, no DB writes) ----- */
 export const calculateOrderSchema = z
   .object({
-    items: z.array(orderItemInput).min(1, 'At least one line is required'),
+    items: z.array(orderItemInput).default([]),
     combos: z.array(orderComboItemInput).optional(),
     shippingZone: shippingZoneEnum,
     couponCode: z
@@ -59,7 +92,8 @@ export const calculateOrderSchema = z
       .optional()
       .or(z.literal('').transform(() => undefined)),
   })
-  .strict();
+  .strict()
+  .superRefine(atLeastOneLine);
 
 /* ----- Create order ----- */
 
@@ -102,7 +136,7 @@ export const createOrderSchema = z
      */
     guestInfo: guestInfoInput.optional(),
     orderSource: orderSourceEnum.default('manual'),
-    items: z.array(orderItemInput).min(1, 'At least one line is required'),
+    items: z.array(orderItemInput).default([]),
     combos: z.array(orderComboItemInput).optional(),
     shippingAddress: shippingAddressInput,
     /**
@@ -159,6 +193,11 @@ export const createOrderSchema = z
   })
   .strict()
   .superRefine((val, ctx) => {
+    /* An order must contain something to buy — a product line or a
+     * bundle. See `atLeastOneLine` above for why this is not simply
+     * `items.min(1)`. */
+    atLeastOneLine(val, ctx);
+
     /* An order must identify WHO it belongs to — either a registered
      * customer account, or a guest's own details. Never neither. */
     if (!val.customer && !val.guestInfo) {

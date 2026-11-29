@@ -5,6 +5,7 @@ import { hashPassword, verifyPassword } from '../../utils/bcrypt';
 import { signToken } from '../../utils/jwt';
 import { sendEmail } from '../email/email.service';
 import { buildOtpEmail } from '../email/email.templates';
+import { getStoreAddress } from '../email/storeAddress';
 import {
   issueInitialOtp,
   markOtpVerified,
@@ -133,6 +134,7 @@ async function sendOtpEmail(
     name,
     otp,
     expiresInMinutes: Math.round(OTP_TTL_MS / 60_000),
+    storeAddress: await getStoreAddress(),
   });
   const result = await sendEmail({
     to: email,
