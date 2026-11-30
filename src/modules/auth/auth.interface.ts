@@ -47,6 +47,32 @@ export interface RegisterResult {
    * for a code that will never arrive.
    */
   emailSent: boolean;
+  /**
+   * How many guest orders will move onto this account once the code is
+   * verified.
+   *
+   * Zero for an ordinary registration. It is non-zero only when the
+   * address already belonged to a GUEST row — a customer who checked out
+   * as a guest with this email and is now registering it.
+   */
+  claimedOrders?: number;
+}
+
+/**
+ * The response to a successful email verification.
+ *
+ * Extends the auth result with the number of guest orders that were
+ * actually moved onto the newly registered account.
+ */
+export interface VerifyOtpResult extends AuthResult {
+  /**
+   * How many guest orders were transferred onto this account.
+   *
+   * Zero for an ordinary registration. The transfer only happens after
+   * the customer has proved they own the mailbox, so this count is only
+   * ever disclosed to someone who has already passed that check.
+   */
+  claimedOrders: number;
 }
 
 /** The response to a successful resend request. */

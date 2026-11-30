@@ -6,7 +6,15 @@ import type { PublicOrderReview } from './orderReview.interface';
 import type { PublicOrderPayment } from './orderPayment.interface';
 import { Combo } from '../combo/combo.model';
 import { Coupon } from '../coupon/coupon.model';
+import {
+  evaluateCoupon,
+  releaseCoupon,
+  reserveCoupon,
+} from '../coupon/coupon.service';
 import { Product } from '../product/product.model';
+import { Atomizer } from '../atomizer/atomizer.model';
+import { findCompatibleAtomizerSize } from '../atomizer/atomizerCompatibility';
+import type { IAtomizerSize } from '../atomizer/atomizer.interface';
 import { Settings } from '../settings/settings.model';
 import { User } from '../user/user.model';
 import { PaymentMethod } from '../paymentMethod/paymentMethod.model';
@@ -74,6 +82,23 @@ function mapItem(doc: OrderDoc['items'][number]): PublicOrderItem {
     millilitres: doc.millilitres,
     unitPrice: doc.unitPrice,
     totalPrice: doc.totalPrice,
+    /**
+     * The bottle the customer chose, and what it was charged at. Present
+     * on every line created after the atomizer requirement landed; absent
+     * on older orders, hence the optional.
+     */
+    ...(doc.atomizer
+      ? {
+          atomizer: {
+            id: String((doc.atomizer.id as unknown as { toString(): string }).toString()),
+            name: doc.atomizer.name,
+            slug: doc.atomizer.slug,
+            image: doc.atomizer.image,
+            size: doc.atomizer.size,
+            additionalPrice: doc.atomizer.additionalPrice,
+          },
+        }
+      : {}),
     stockAllocations: (doc.stockAllocations ?? []).map((a) => ({
       batch: String((a.batch as unknown as { toString(): string }).toString()),
       millilitres: a.millilitres,
@@ -370,7 +395,13 @@ export async function getOrderDocByToken(token: string): Promise<OrderDoc> {
  * ------------------------------------------------------------------ */
 
 export interface CalculateInput {
-  items: { product: string; size: ProductSize; quantity: number }[];
+  items: {
+    product: string;
+    size: ProductSize;
+    quantity: number;
+    /** The id of the bottle this line ships in. */
+    atomizer?: string;
+  }[];
   combos?: { combo: string; quantity: number }[];
   shippingZone: ShippingZoneId;
   couponCode?: string;
@@ -384,7 +415,14 @@ export interface CalculateOutput {
   freeShippingApplied: boolean;
   items: (PublicOrderItem & { availableMl: number; inStock: boolean })[];
   combos: (PublicOrderCombo & { inStock: boolean })[];
-  coupon?: { code: string; discount: number; applied: boolean; reason?: string };
+  coupon?: {
+    code: string;
+    discount: number;
+    applied: boolean;
+    reason?: string;
+    /** The coupon's id, so order creation can reserve it atomically. */
+    couponId?: string;
+  };
 }
 
 export async function calculateOrder(input: CalculateInput): Promise<CalculateOutput> {
@@ -410,6 +448,27 @@ export async function calculateOrder(input: CalculateInput): Promise<CalculateOu
    * product's safety buffer.
    */
   const stockByProduct = await getProductStockForProducts(productIds);
+
+  /**
+   * The ATOMIZERS (bottles) requested across every line.
+   *
+   * Loaded in ONE query. The price is read from HERE — never from the
+   * request body — so a client cannot invent its own bottle price.
+   */
+  const atomizerIds = Array.from(
+    new Set(
+      input.items
+        .map((i) => i.atomizer)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    )
+  );
+  const atomizerDocs = atomizerIds.length
+    ? await Atomizer.find({ _id: { $in: atomizerIds } })
+        .select('name slug image sizes isActive')
+        .lean()
+        .exec()
+    : [];
+  const atomizerById = new Map(atomizerDocs.map((a) => [String(a._id), a]));
 
   const resolvedItems: (PublicOrderItem & {
     availableMl: number;
@@ -443,9 +502,55 @@ export async function calculateOrder(input: CalculateInput): Promise<CalculateOu
     // inconsistent amount. One 30ml bottle consumes 30ml of the pool.
     const millilitres = sizeInMl(line.size) * quantity;
 
+    /**
+     * THE ATOMIZER.
+     *
+     * Every line ships in a bottle, so one must be chosen — and it must
+     * be a bottle that actually comes in the right size. The storefront
+     * already forces this choice; the backend enforces it, because the
+     * backend is what decides the price.
+     */
+    if (!line.atomizer) {
+      throw ApiError.badRequest(
+        `Choose a bottle for ${product.name} (${line.size}) before checkout`
+      );
+    }
+    const atomizer = atomizerById.get(line.atomizer);
+    if (!atomizer) {
+      throw ApiError.badRequest('The selected bottle is no longer available');
+    }
+    if (atomizer.isActive === false) {
+      throw ApiError.badRequest('The selected bottle is no longer available');
+    }
+    const compatibleSize = findCompatibleAtomizerSize(
+      atomizer.sizes as IAtomizerSize[],
+      line.size
+    );
+    if (!compatibleSize) {
+      throw ApiError.badRequest(
+        `${atomizer.name} is not available for ${product.name} (${line.size})`
+      );
+    }
+
+    /**
+     * THE PRICE.
+     *
+     * The customer pays the fragrance variant price PLUS the bottle's
+     * add-on, per bottle. A ৳500 10ml decant in a ৳30 bottle is ৳530;
+     * two of them is ৳1,060.
+     *
+     * The add-on is read from the DATABASE (`compatibleSize`), never
+     * from the request — the client sends only an atomizer ID.
+     */
+    const atomizerAdditionalPrice = Math.max(
+      0,
+      Number(compatibleSize.additionalPrice) || 0
+    );
+    const unitPrice = variant.price + atomizerAdditionalPrice;
+    const totalPrice = unitPrice * quantity;
+
     const available = stockByProduct.get(line.product)?.sellableMl ?? 0;
     const inStock = available >= millilitres;
-    const totalPrice = variant.price * quantity;
     subtotal += totalPrice;
     resolvedItems.push({
       product: {
@@ -457,8 +562,16 @@ export async function calculateOrder(input: CalculateInput): Promise<CalculateOu
       size: line.size,
       quantity,
       millilitres,
-      unitPrice: variant.price,
+      unitPrice,
       totalPrice,
+      atomizer: {
+        id: String(atomizer._id),
+        name: atomizer.name,
+        slug: atomizer.slug,
+        image: atomizer.image ?? '',
+        size: compatibleSize.size,
+        additionalPrice: atomizerAdditionalPrice,
+      },
       stockAllocations: [],
       availableMl: available,
       inStock,
@@ -576,6 +689,7 @@ export async function calculateOrder(input: CalculateInput): Promise<CalculateOu
       applied: preview.applied,
       discount: preview.discount,
       reason: preview.reason,
+      couponId: preview.couponId,
     };
   }
 
@@ -609,37 +723,34 @@ interface CouponPreview {
   applied: boolean;
   discount: number;
   reason?: string;
+  couponId?: string;
 }
 
+/**
+ * A thin wrapper over the ONE coupon evaluator in `coupon.service.ts`.
+ *
+ * This function used to be a hand-duplicated copy of the validation
+ * logic — byte-identical to the one in `coupon.service.ts`. Two copies
+ * of the same rules is two chances to drift, and they DID drift: a
+ * third, partial copy inside `createOrder` skipped the reservation
+ * instead of rejecting an invalid code, which is how a bogus coupon
+ * used to create a full-price order.
+ *
+ * There is now a single implementation. This wrapper only adapts the
+ * shared result to the shape the calculator wants.
+ */
 async function previewCoupon(
   code: string,
-  subtotal: number
+  subtotal: number,
+  opts?: { userId?: string | null; guestPhone?: string | null }
 ): Promise<CouponPreview> {
-  const coupon = await Coupon.findOne({ code: code.toUpperCase() })
-    .select('isActive expiresAt usageLimit usedCount type value minPurchase maxDiscount')
-    .lean()
-    .exec();
-  if (!coupon) return { applied: false, discount: 0, reason: 'Coupon not found' };
-  if (!coupon.isActive) return { applied: false, discount: 0, reason: 'Coupon is inactive' };
-  if (coupon.expiresAt && new Date(coupon.expiresAt).getTime() < Date.now()) {
-    return { applied: false, discount: 0, reason: 'Coupon has expired' };
-  }
-  if (coupon.usedCount >= coupon.usageLimit) {
-    return { applied: false, discount: 0, reason: 'Coupon limit reached' };
-  }
-  if (subtotal < coupon.minPurchase) {
-    return {
-      applied: false,
-      discount: 0,
-      reason: `Minimum purchase ৳${coupon.minPurchase}`,
-    };
-  }
-  let discount = coupon.type === 'fixed' ? coupon.value : (coupon.value / 100) * subtotal;
-  if (coupon.type === 'percentage' && coupon.maxDiscount && discount > coupon.maxDiscount) {
-    discount = coupon.maxDiscount;
-  }
-  discount = Math.min(Math.floor(discount), subtotal);
-  return { applied: true, discount };
+  const evaluation = await evaluateCoupon(code, subtotal, opts);
+  return {
+    applied: evaluation.applied,
+    discount: evaluation.discount,
+    reason: evaluation.reason,
+    couponId: evaluation.couponId,
+  };
 }
 
 /* ------------------------------------------------------------------
@@ -918,8 +1029,20 @@ export async function createOrder(
     throw ApiError.badRequest('One or more combos are out of stock');
   }
 
-  const shippingCharge =
-    shippingZone === 'inside-ctg' ? inside : outside;
+  /**
+   * The shipping charge is taken FROM the calculator, not re-derived.
+   *
+   * It used to be re-computed here straight from the Settings rates,
+   * while `calc.total` was computed by `calculateOrder` — which applies
+   * the free-shipping rule. When free shipping kicked in, the order's
+   * own fields said `250 - 100 + 60 = 210` while `total` was `150`, and
+   * the invoice and the confirmation email rendered exactly those
+   * contradicting rows.
+   *
+   * `calc.shippingCharge` is the same figure `calc.total` was built
+   * from, so the two can never disagree.
+   */
+  const shippingCharge = calc.shippingCharge;
 
   /* (2) Inventory deduction — FIFO across the product's batches. We
    *     compute the future order id BEFORE deducting so the log row's
@@ -950,6 +1073,7 @@ export async function createOrder(
         millilitres: resolved.millilitres,
         unitPrice: resolved.unitPrice,
         totalPrice: resolved.totalPrice,
+        atomizer: resolved.atomizer,
         stockAllocations: allocations,
       });
     }
@@ -996,35 +1120,39 @@ export async function createOrder(
       }
     }
 
-    /* (4) Reserve coupon atomically. Look up the row first so we know
-   *     its `usageLimit`, then perform the conditional $inc with the
-   *     real `$lt: usageLimit` guard. Two callers racing for the last
-   *     slot can both pass the lookup but only one will match the
-   *     guard — the loser gets null and we 400. */
+    /* (4) Reserve coupon atomically.
+   *
+   *     THE CRITICAL FIX. This block used to be guarded by
+   *     `calc.coupon?.applied && calc.discount > 0` — which meant an
+   *     INVALID, expired, over-limit or below-minimum coupon simply
+   *     SKIPPED the reservation, and the order was created anyway at
+   *     full price with the bogus code written onto it. The customer
+   *     had been told "you saved ৳X" on the checkout screen and was
+   *     charged full price.
+   *
+   *     Now an unusable coupon REJECTS the order with a clear reason.
+   *     The atomic reservation itself lives in `coupon.service.ts`
+   *     (`reserveCoupon`), which guards the increment with the real
+   *     `usageLimit` so two customers racing for the last slot cannot
+   *     both win, and records the redemption against the customer so
+   *     the per-customer limit is enforced. */
     let couponRef: string | null = null;
-    if (input.couponCode && calc.coupon?.applied && calc.discount > 0) {
-      const lookup = await Coupon.findOne({
-        code: input.couponCode.toUpperCase(),
-        isActive: true,
-      })
-        .select('_id usageLimit')
-        .lean()
-        .exec();
-      if (!lookup) {
-        throw ApiError.badRequest('Coupon not available');
+    if (input.couponCode) {
+      const preview = calc.coupon;
+      if (!preview?.applied) {
+        throw ApiError.badRequest(
+          preview?.reason ?? 'Coupon code is not valid'
+        );
       }
-      const updated = await Coupon.findOneAndUpdate(
-        {
-          _id: lookup._id,
-          usedCount: { $lt: lookup.usageLimit },
-        },
-        { $inc: { usedCount: 1 } },
-        { new: true }
-      );
-      if (!updated) {
-        throw ApiError.badRequest('Coupon limit reached');
+      if (calc.discount <= 0) {
+        throw ApiError.badRequest(
+          'This coupon code does not apply to your cart'
+        );
       }
-      couponRef = String(updated._id);
+      couponRef = await reserveCoupon(preview.couponId ?? '', {
+        userId: customerId,
+        guestPhone: isGuestOrder ? (input.guestInfo?.phone ?? null) : null,
+      });
     }
 
     /* (5) Persist the order. The pre-validate hook fills orderNumber +
@@ -1072,6 +1200,12 @@ export async function createOrder(
         millilitres: item.millilitres,
         unitPrice: item.unitPrice,
         totalPrice: item.totalPrice,
+        /**
+         * Immutable snapshot of the bottle the customer chose, INCLUDING
+         * the surcharge that was actually charged. Written here so a later
+         * admin price edit cannot rewrite the terms of an existing order.
+         */
+        atomizer: item.atomizer,
         productSnapshot: {
           name: item.product.name,
           slug: item.product.slug,
@@ -1304,6 +1438,31 @@ export async function updateOrderStatus(
         note: `Reversed order ${claimed.orderNumber} (${next})${reason ? ` — ${reason}` : ''}`,
         actorId,
       });
+    }
+
+    /**
+     * Give the coupon's use BACK.
+     *
+     * The use was consumed when the order was placed, but the order
+     * never completed. Without this, a `usageLimit: 1` coupon was
+     * burned permanently by a cancelled order and the next customer was
+     * told "Coupon limit reached" even though nobody had ever received
+     * a discount.
+     *
+     * Claimed ATOMICALLY, exactly like the inventory reversal above, so
+     * two concurrent cancel requests cannot both release the use. The
+     * claim and the release are two separate writes, so the release is
+     * attempted only by the caller that won the claim.
+     */
+    if (claimed.couponRef) {
+      const couponClaimed = await Order.findOneAndUpdate(
+        { _id: id, couponReleased: false },
+        { $set: { couponReleased: true } },
+        { new: true }
+      ).lean();
+      if (couponClaimed) {
+        await releaseCoupon(String(claimed.couponRef));
+      }
     }
   }
 

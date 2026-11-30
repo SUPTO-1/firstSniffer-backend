@@ -24,7 +24,9 @@ import {
   connectTestDb,
   disconnectTestDb,
   clearTestDb,
+  seedAtomizers,
   seedTaxonomy,
+  line,
   type TaxonomyFixture,
 } from './harness';
 
@@ -86,6 +88,10 @@ beforeEach(async () => {
   setEmailTransportOverride({ sent: true, id: 'test-message-id' });
 
   tax = await seedTaxonomy();
+  // A bottle for every selling size — order lines must name one.
+  // A bottle for every selling size — order lines must name one. The id
+  // itself is not needed here: the harness's `line()` helper reads it.
+  await seedAtomizers();
 
   const product = await Product.create({
     name: 'Dior Sauvage',
@@ -209,7 +215,7 @@ describe('Who receives the confirmation', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -225,7 +231,7 @@ describe('Who receives the confirmation', () => {
     const order = await createOrder({
       customer: CUSTOMER_ID,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -241,7 +247,7 @@ describe('Who receives the confirmation', () => {
     const order = await createOrder({
       guestInfo: { ...GUEST_INFO, email: '' },
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -255,7 +261,7 @@ describe('Who receives the confirmation', () => {
     const order = await createOrder({
       guestInfo: { ...GUEST_INFO, email: '   ' },
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -269,7 +275,7 @@ describe('Who receives the confirmation', () => {
     const order = await createOrder({
       customer: CUSTOMER_ID,
       orderSource: 'manual',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -297,7 +303,7 @@ describe('An email failure never fails the order', () => {
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     });
@@ -316,7 +322,7 @@ describe('An email failure never fails the order', () => {
     await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     });
@@ -331,7 +337,7 @@ describe('An email failure never fails the order', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -359,7 +365,7 @@ describe('An email failure never fails the order', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -379,7 +385,7 @@ describe('An email failure never fails the order', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -411,7 +417,7 @@ describe('A confirmation is never sent twice', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -428,7 +434,7 @@ describe('A confirmation is never sent twice', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -445,7 +451,7 @@ describe('A confirmation is never sent twice', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -461,7 +467,7 @@ describe('A confirmation is never sent twice', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -497,7 +503,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 2 }],
+      items: [line(PRODUCT_ID, '30ml', 2)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -518,7 +524,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 2 }],
+      items: [line(PRODUCT_ID, '30ml', 2)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -531,14 +537,15 @@ describe('The confirmation carries the order details', () => {
     expect(payload.payload.items[0].name).toBe('Dior Sauvage');
     expect(payload.payload.items[0].size).toBe('30ml');
     expect(payload.payload.items[0].quantity).toBe(2);
-    expect(payload.payload.items[0].totalPrice).toBe(2500);
+    /* (1250 fragrance + 30 bottle) × 2. */
+    expect(payload.payload.items[0].totalPrice).toBe(2560);
   });
 
   it('includes the advance details from the SNAPSHOT', async () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -561,7 +568,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -582,7 +589,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
       paymentDetails: { senderMobile: '01800000000', transactionId: 'TXN12345' },
@@ -600,7 +607,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -618,7 +625,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -637,7 +644,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       customer: CUSTOMER_ID,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -653,7 +660,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -670,7 +677,7 @@ describe('The confirmation carries the order details', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -691,7 +698,7 @@ describe('The email uses the SNAPSHOT, not the live config', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);
@@ -715,7 +722,7 @@ describe('The email uses the SNAPSHOT, not the live config', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: METHOD_ID,
     }, ADMIN_ID);

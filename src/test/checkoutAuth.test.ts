@@ -11,7 +11,9 @@ import {
   connectTestDb,
   disconnectTestDb,
   clearTestDb,
+  seedAtomizers,
   seedTaxonomy,
+  line,
   type TaxonomyFixture,
 } from './harness';
 
@@ -54,6 +56,9 @@ beforeEach(async () => {
   setEmailTransportOverride({ sent: true, id: 'test-message-id' });
 
   tax = await seedTaxonomy();
+  // A bottle for every selling size — order lines must name one. The id
+  // itself is not needed here: the harness's `line()` helper reads it.
+  await seedAtomizers();
 
   const product = await Product.create({
     name: 'Dior Sauvage',
@@ -146,7 +151,7 @@ describe('A registered customer can place an order', () => {
       .send({
         customer: verify.body?.data?.id,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: {
           label: 'Home',
           district: 'Chattogram',
@@ -181,7 +186,7 @@ describe('A registered customer can place an order', () => {
       .send({
         customer: verify.body?.data?.id,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: {
           label: 'Home',
           district: 'Chattogram',

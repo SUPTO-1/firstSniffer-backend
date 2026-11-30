@@ -12,7 +12,9 @@ import {
   connectTestDb,
   disconnectTestDb,
   clearTestDb,
+  seedAtomizers,
   seedTaxonomy,
+  line,
   type TaxonomyFixture,
 } from './harness';
 
@@ -81,6 +83,9 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTestDb();
   tax = await seedTaxonomy();
+  // A bottle for every selling size — order lines must name one. The id
+  // itself is not needed here: the harness's `line()` helper reads it.
+  await seedAtomizers();
 
   const product = await Product.create({
     name: 'Dior Sauvage',
@@ -187,7 +192,7 @@ describe('An order made of bundles only', () => {
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '10ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '10ml', 1)],
       combos: [{ combo: COMBO_ID, quantity: 1 }],
       shippingAddress: SHIPPING,
     });

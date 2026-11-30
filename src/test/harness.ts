@@ -9,6 +9,7 @@ import { Season } from '../modules/season/season.model';
 import { Occasion } from '../modules/occasion/occasion.model';
 import { Weather } from '../modules/weather/weather.model';
 import { Time } from '../modules/timeofday/time.model';
+import { Atomizer } from '../modules/atomizer/atomizer.model';
 
 /**
  * Shared Mongo-backed test harness.
@@ -262,4 +263,105 @@ export async function runFilter(
 ): Promise<string[]> {
   const rows = await Product.find(filter).sort({ name: 1 }).lean().exec();
   return rows.map((r) => String((r as { name: string }).name));
+}
+
+/* ------------------------------------------------------------------
+ *  Atomizer fixtures
+ * ------------------------------------------------------------------ */
+
+/**
+ * Seed atomizers covering EVERY selling size.
+ *
+ * Every order line must name a bottle that comes in a size matching the
+ * line's decant size, so the fixtures have to cover 3ml/5ml/10ml/15ml/30ml
+ * — otherwise every order test would be rejected for "no compatible
+ * bottle" rather than for the reason it is actually testing.
+ *
+ * The sizes are written in the BARE form ("10", not "10ml") on purpose:
+ * that is exactly how the live database stores them, and it is what makes
+ * the millilitre-normalisation the code relies on worth testing.
+ */
+export interface AtomizerFixture {
+  /** One atomizer with every size, priced per size. */
+  universal: mongoose.Types.ObjectId;
+  /** A 10ml-only bottle — used to test the incompatibility rejection. */
+  tenMlOnly: mongoose.Types.ObjectId;
+  /** The per-size add-on price on the universal bottle. */
+  additionalPrice: number;
+}
+
+export const ATOMIZER_ADDITIONAL_PRICE = 30;
+
+/**
+ * The id of the universal bottle seeded by the last `seedAtomizers()` call.
+ *
+ * `line()` reads it so a test that only cares about the product and the
+ * size does not have to repeat the atomizer id at every call site — the
+ * bottle is bookkeeping, not the subject of the test.
+ */
+let universalAtomizerId = '';
+
+export async function seedAtomizers(): Promise<AtomizerFixture> {
+  const universal = await Atomizer.create({
+    name: 'Test Universal Atomizer',
+    slug: 'test-universal-atomizer',
+    image: 'https://img.test/atomizer-universal.png',
+    imageFileId: 'file_atomizer_universal',
+    sizes: [
+      { size: '3', additionalPrice: ATOMIZER_ADDITIONAL_PRICE },
+      { size: '5', additionalPrice: ATOMIZER_ADDITIONAL_PRICE },
+      { size: '10', additionalPrice: ATOMIZER_ADDITIONAL_PRICE },
+      { size: '15', additionalPrice: ATOMIZER_ADDITIONAL_PRICE },
+      { size: '30', additionalPrice: ATOMIZER_ADDITIONAL_PRICE },
+    ],
+    isActive: true,
+  });
+
+  const tenMlOnly = await Atomizer.create({
+    name: 'Test 10ml Atomizer',
+    slug: 'test-10ml-atomizer',
+    image: 'https://img.test/atomizer-10ml.png',
+    imageFileId: 'file_atomizer_10ml',
+    sizes: [{ size: '10', additionalPrice: ATOMIZER_ADDITIONAL_PRICE }],
+    isActive: true,
+  });
+
+  universalAtomizerId = String(universal._id);
+
+  return {
+    universal: universal._id,
+    tenMlOnly: tenMlOnly._id,
+    additionalPrice: ATOMIZER_ADDITIONAL_PRICE,
+  };
+}
+
+/**
+ * Build an order line that names a compatible bottle.
+ *
+ * Every order line must carry an atomizer, so a test that only cares about
+ * the PRODUCT and SIZE still has to supply one. This keeps that boilerplate
+ * in one place: `line(productId, '30ml')` rather than repeating the
+ * atomizer id at every call site.
+ *
+ * Pass an explicit `atomizer` to test a SPECIFIC bottle — including a
+ * deliberately incompatible one.
+ */
+export function line(
+  product: string,
+  size: '3ml' | '5ml' | '10ml' | '15ml' | '30ml',
+  quantity = 1,
+  atomizer?: string
+): {
+  product: string;
+  size: '3ml' | '5ml' | '10ml' | '15ml' | '30ml';
+  quantity: number;
+  atomizer?: string;
+} {
+  const bottle = atomizer ?? universalAtomizerId;
+  return {
+    product,
+    size,
+    quantity,
+    ...(bottle ? { atomizer: bottle } : {}),
+  };
 }

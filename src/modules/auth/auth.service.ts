@@ -22,7 +22,13 @@ import type {
   RegisterInput,
   RegisterResult,
   ResendOtpResult,
+  VerifyOtpResult,
 } from './auth.interface';
+import {
+  countGuestOrdersForEmail,
+  deactivateDuplicateGuestRows,
+  transferGuestOrdersToAccount,
+} from './guestClaim.service';
 import type { PublicUser, UserDoc } from '../user/user.interface';
 
 function buildAuthResult(doc: UserDoc): AuthResult {
@@ -59,12 +65,98 @@ function buildAuthResult(doc: UserDoc): AuthResult {
  * conflict — a customer who mistyped their email and came back should not
  * be locked out. It does NOT reset the resend limiter: `issueInitialOtp`
  * deliberately leaves `resendCount` and `cooldownUntil` untouched.
+ *
+ * REGISTERING AN EMAIL THAT ALREADY BELONGS TO A GUEST
+ * -----------------------------------------------------
+ * A guest checkout creates a `User` row so the order can reference a
+ * buyer. That row carries the email the guest typed at checkout, and it
+ * is NOT an account — it has no password and nobody can log in with it.
+ *
+ * The problem this solves: when such a customer later registered with
+ * that same email, they were told "An account with this email already
+ * exists" and had no way forward. The guest row defaulted to
+ * `emailVerified: true`, so it looked exactly like a real account.
+ *
+ * So a guest row is now PROMOTED rather than rejected. The promotion is
+ * deliberately incomplete: the row gets the password, loses the guest
+ * flag and stays INACTIVE with `emailVerified: false` — exactly like a
+ * fresh signup. Nothing is claimed and no order moves until the customer
+ * proves they own the mailbox by entering the code that was just sent to
+ * that address. `verifyOtpAndActivate` is where the promotion completes
+ * and the guest orders are transferred.
  */
 export async function register(input: RegisterInput): Promise<RegisterResult> {
   const email = normalizeEmail(input.email);
   const existing = await User.findOne({ email }).lean();
 
   if (existing) {
+    /**
+     * A GUEST ROW IS NOT AN ACCOUNT — it is promoted, not rejected.
+     *
+     * This is the case that used to dead-end the customer. The row is
+     * theirs (it holds the orders they placed as a guest), it has no
+     * password and cannot be logged into, and the email on it is theirs
+     * to prove.
+     */
+    if ((existing as { isGuest?: boolean }).isGuest === true) {
+      const passwordHash = await hashPassword(input.password);
+
+      /**
+       * THE PASSWORD IS STORED NOW, NOT AFTER THE OTP.
+       *
+       * The storefront cannot resupply it: the signup form wipes the
+       * password field the moment it switches to the code-entry step,
+       * and the verification request carries only `{ email, otp }`. So
+       * the backend has to hold it from here on.
+       *
+       * The account is still LOCKED — `isActive: false` and
+       * `emailVerified: false` — so a stolen email still buys nothing.
+       * Only `verifyOtpAndActivate` unlocks it.
+       */
+      await User.updateOne(
+        { _id: existing._id },
+        {
+          $set: {
+            password: passwordHash,
+            isGuest: false,
+            isActive: false,
+            emailVerified: false,
+            /**
+             * The name the guest gave at checkout is kept — it is the
+             * name their order is addressed to. The signup name only
+             * fills in a guest row that somehow has none.
+             */
+            ...(existing.name ? {} : { name: input.name.trim() }),
+            ...(input.phone && !existing.phone ? { phone: input.phone } : {}),
+            ...(input.nickname && !existing.nickname
+              ? { nickname: input.nickname }
+              : {}),
+          },
+        }
+      );
+
+      const { otp, expiresAt } = await issueInitialOtp(email);
+      const sent = await sendOtpEmail(
+        (existing.name as string) || input.name,
+        email,
+        otp
+      );
+
+      return {
+        verificationRequired: true,
+        email,
+        expiresAt,
+        emailSent: sent,
+        /**
+         * How many guest orders are waiting for this address. It is
+         * counted now so the customer can be told what is about to
+         * happen, and it is recounted after the code is entered — only
+         * then are the orders actually moved.
+         */
+        claimedOrders: await countGuestOrdersForEmail(email),
+      };
+    }
+
     /**
      * An already-VERIFIED account keeps the original conflict error —
      * that is a real duplicate, not a pending signup.
@@ -83,6 +175,7 @@ export async function register(input: RegisterInput): Promise<RegisterResult> {
       email,
       expiresAt,
       emailSent: sent,
+      claimedOrders: 0,
     };
   }
 
@@ -114,6 +207,7 @@ export async function register(input: RegisterInput): Promise<RegisterResult> {
     email,
     expiresAt,
     emailSent: sent,
+    claimedOrders: 0,
   };
 }
 
@@ -150,11 +244,22 @@ async function sendOtpEmail(
  *
  * On success the account is flipped to active+verified, the challenge is
  * invalidated, and the caller receives a JWT.
+ *
+ * THE GUEST CLAIM HAPPENS HERE
+ * ----------------------------
+ * This is the only point in the whole system where the customer's
+ * ownership of an email address has been PROVEN, so this is the only
+ * place where a guest order may be moved onto a registered account.
+ *
+ * `register()` already did half the work — it set the password on the
+ * guest row and cleared the guest flag, but left the account INACTIVE.
+ * Here the account is unlocked and the guest orders that carry this
+ * email are transferred onto it.
  */
 export async function verifyOtpAndActivate(
   email: string,
   otp: string
-): Promise<AuthResult> {
+): Promise<VerifyOtpResult> {
   const address = normalizeEmail(email);
   const challenge = await verifyOtp(address, otp);
 
@@ -163,15 +268,44 @@ export async function verifyOtpAndActivate(
     throw ApiError.notFound('Account not found');
   }
 
+  /**
+   * The account is unlocked only when it was not already unlocked.
+   *
+   * Re-verifying an address that is already active is a no-op — the
+   * customer may legitimately re-enter the code, and the transfer below
+   * is idempotent, so nothing is double-counted.
+   */
   if (!user.emailVerified) {
     user.emailVerified = true;
     user.isActive = true;
     await user.save();
   }
 
+  /**
+   * MOVE THE GUEST ORDERS ONTO THIS ACCOUNT.
+   *
+   * Only reached once the code has been accepted, so the caller has
+   * proved they own this mailbox. The order is deliberately:
+   *
+   *   1. transfer the orders,
+   *   2. deactivate the duplicate guest rows,
+   *   3. and only then invalidate the code.
+   *
+   * If the transfer throws, the code is NOT consumed — the customer can
+   * try again with the same code instead of being locked out by a
+   * transient database error.
+   */
+  const claimedOrders = await transferGuestOrdersToAccount(
+    address,
+    String(user._id)
+  );
+
+  await deactivateDuplicateGuestRows(address, String(user._id));
+
   await markOtpVerified(address);
 
-  return buildAuthResult(user as unknown as UserDoc);
+  const result = buildAuthResult(user as unknown as UserDoc);
+  return { ...result, claimedOrders };
 }
 
 /**
