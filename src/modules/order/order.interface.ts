@@ -33,6 +33,30 @@ export interface IStockAllocation {
   millilitres: number;
 }
 
+/**
+ * Immutable snapshot of the ATOMIZER (the bottle) chosen for a line.
+ *
+ * The atomizer is a real, priced part of the order: its
+ * `additionalPrice` is charged per bottle on top of the fragrance
+ * variant price, and that charge is part of the line's `unitPrice`.
+ *
+ * It is stored as a SNAPSHOT — name, image, size and the price actually
+ * charged — for the same reason `productSnapshot` is: an admin editing
+ * an atomizer's price later must not rewrite the terms of an order that
+ * has already been placed. The order keeps the price the customer
+ * agreed to.
+ */
+export interface IAtomizerSnapshot {
+  id: string;
+  name: string;
+  slug: string;
+  image: string;
+  /** The atomizer's own size string as stored, e.g. "10" or "10ml". */
+  size: string;
+  /** The per-bottle add-on that was CHARGED, in ৳. */
+  additionalPrice: number;
+}
+
 export interface IOrderItem {
   product: Types.ObjectId;
   size: ProductSize;
@@ -48,6 +72,14 @@ export interface IOrderItem {
     slug: string;
     image: IProductSnapshotImage;
   };
+  /**
+   * The bottle the customer chose for this line.
+   *
+   * REQUIRED for online orders — the storefront makes the customer pick
+   * a compatible atomizer before checkout, and the backend refuses a
+   * line that has none.
+   */
+  atomizer: IAtomizerSnapshot;
   /** Which batches this line drew stock from — enables exact restoration. */
   stockAllocations: IStockAllocation[];
 }
@@ -247,6 +279,17 @@ export interface IOrder {
   cancelledAt?: Date | null;
   returnedAt?: Date | null;
   inventoryReversed?: boolean;
+  /**
+   * Set true the first time this order's COUPON use is released.
+   *
+   * A coupon's use is consumed when the order is placed. If the order is
+   * cancelled or returned it never completed, so the use is given back —
+   * otherwise a `usageLimit: 1` coupon is burned by a dead order.
+   *
+   * Claimed atomically so two concurrent cancel requests cannot both
+   * release the same use.
+   */
+  couponReleased?: boolean;
   /** Client idempotency key — unique, sparse. */
   idempotencyKey?: string | null;
   /**
@@ -274,9 +317,11 @@ export interface PublicOrderItem {
   quantity: number;
   /** TOTAL ml dispensed on this line. */
   millilitres: number;
-  /** Price of ONE bottle (per decant unit). */
+  /** Price of ONE bottle (per decant unit), including the atomizer add-on. */
   unitPrice: number;
   totalPrice: number;
+  /** The bottle the customer chose, and what it was charged at. */
+  atomizer?: IAtomizerSnapshot;
   /** Which batches this line drew stock from. */
   stockAllocations: { batch: string; millilitres: number }[];
 }

@@ -22,7 +22,9 @@ import {
   connectTestDb,
   disconnectTestDb,
   clearTestDb,
+  seedAtomizers,
   seedTaxonomy,
+  line,
   type TaxonomyFixture,
 } from './harness';
 
@@ -48,6 +50,8 @@ import {
 let tax: TaxonomyFixture;
 
 const PRODUCT_IDS: Record<string, string> = {};
+/** A bottle that comes in every size — the compatible default. */
+let ATOMIZER_ID: string;
 const ACTOR_IDS: Record<string, string> = {};
 
 beforeAll(async () => {
@@ -61,6 +65,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTestDb();
   tax = await seedTaxonomy();
+  // A bottle for every selling size — order lines must name one.
+  ATOMIZER_ID = String((await seedAtomizers()).universal);
 
   // A product with 3/5/10/15/30ml variants, priced per bottle.
   const doc = await Product.create({
@@ -126,7 +132,9 @@ async function placeOrder(
     {
       customer: ACTOR_IDS.customer,
       orderSource: 'manual',
-      items,
+      // Every line must name a bottle; these tests are about the ml maths,
+      // so the compatible bottle is attached here rather than at each call.
+      items: items.map((it) => ({ ...it, atomizer: ATOMIZER_ID })),
       shippingAddress: {
         district: 'Chattogram',
         area: 'Gulshan',
@@ -458,13 +466,14 @@ describe('Order path — backend-owned millilitre maths', () => {
     await makeBatch({ sourceBottleSizeMl: 100, quantity: 1 });
 
     const res = await calculateOrder({
-      items: [{ product: PRODUCT_IDS.sauvage, size: '30ml', quantity: 2 }],
+      items: [line(PRODUCT_IDS.sauvage, '30ml', 2)],
       shippingZone: 'inside-ctg',
     });
 
     expect(res.items[0].millilitres).toBe(60);
-    expect(res.items[0].unitPrice).toBe(1250);
-    expect(res.items[0].totalPrice).toBe(2500);
+    /* 1250 (the fragrance) + 30 (the bottle) per bottle. */
+    expect(res.items[0].unitPrice).toBe(1280);
+    expect(res.items[0].totalPrice).toBe(2560);
     expect(res.items[0].availableMl).toBe(100);
     expect(res.items[0].inStock).toBe(true);
   });
@@ -478,7 +487,7 @@ describe('Order path — backend-owned millilitre maths', () => {
 
     await expect(
       calculateOrder({
-        items: [{ product: PRODUCT_IDS.sauvage, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_IDS.sauvage, '5ml', 1)],
         shippingZone: 'inside-ctg',
       })
     ).rejects.toThrow(/not (available|sellable|active)/i);
@@ -492,7 +501,7 @@ describe('Order path — backend-owned millilitre maths', () => {
     });
 
     const res = await calculateOrder({
-      items: [{ product: PRODUCT_IDS.sauvage, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_IDS.sauvage, '30ml', 1)],
       shippingZone: 'inside-ctg',
     });
 
@@ -507,7 +516,7 @@ describe('Order path — backend-owned millilitre maths', () => {
     );
 
     const res = await calculateOrder({
-      items: [{ product: PRODUCT_IDS.sauvage, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_IDS.sauvage, '30ml', 1)],
       shippingZone: 'inside-ctg',
     });
 
@@ -640,7 +649,7 @@ describe('Order idempotency', () => {
       {
         customer: ACTOR_IDS.customer,
         orderSource: 'manual',
-        items: [{ product: PRODUCT_IDS.sauvage, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_IDS.sauvage, '30ml', 1)],
         shippingAddress: {
           district: 'Chattogram',
           area: 'Gulshan',
@@ -654,7 +663,7 @@ describe('Order idempotency', () => {
       {
         customer: ACTOR_IDS.customer,
         orderSource: 'manual',
-        items: [{ product: PRODUCT_IDS.sauvage, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_IDS.sauvage, '30ml', 1)],
         shippingAddress: {
           district: 'Chattogram',
           area: 'Gulshan',

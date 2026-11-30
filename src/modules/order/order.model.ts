@@ -7,12 +7,35 @@ import type {
   IOrder,
   IOrderItem,
   IOrderCombo,
+  IAtomizerSnapshot,
   IGuestInfo,
   IPaymentDetails,
   IPaymentSnapshot,
   IShippingAddressSnapshot,
   OrderDoc,
 } from './order.interface';
+
+/**
+ * Immutable snapshot of the ATOMIZER (bottle) chosen for a line.
+ *
+ * Stored as a snapshot, not a reference, for the same reason
+ * `productSnapshot` is: an admin editing an atomizer's price later must
+ * not rewrite what an already-placed order cost. `additionalPrice` here
+ * is the price that was ACTUALLY CHARGED per bottle.
+ */
+const AtomizerSnapshotSchema = new Schema<IAtomizerSnapshot>(
+  {
+    id: { type: String, required: true, trim: true },
+    name: { type: String, required: true, trim: true },
+    slug: { type: String, default: '', trim: true },
+    image: { type: String, default: '', trim: true },
+    /** The atomizer's own size string as stored, e.g. "10" or "10ml". */
+    size: { type: String, default: '', trim: true },
+    /** The per-bottle add-on that was charged, in ৳. */
+    additionalPrice: { type: Number, required: true, min: 0 },
+  },
+  { _id: false }
+);
 
 const OrderItemSchema = new Schema<IOrderItem>(
   {
@@ -31,6 +54,10 @@ const OrderItemSchema = new Schema<IOrderItem>(
      *
      * Renamed from `unitPricePerMl` — the old name was a lie: the stored
      * value is the per-BOTTLE price, not a per-millilitre rate.
+     *
+     * It INCLUDES the atomizer's add-on: the customer pays the
+     * fragrance variant price PLUS the price of the bottle the line
+     * ships in. The split is preserved in `atomizer.additionalPrice`.
      */
     unitPrice: { type: Number, required: true, min: 0 },
     totalPrice: { type: Number, required: true, min: 0 },
@@ -42,6 +69,14 @@ const OrderItemSchema = new Schema<IOrderItem>(
         fileId: { type: String, default: '' },
       },
     },
+    /**
+     * The bottle chosen for this line.
+     *
+     * Required for online orders. It is optional on the schema only so
+     * an order placed BEFORE this feature existed still validates — the
+     * order pipeline rejects a NEW line without one.
+     */
+    atomizer: { type: AtomizerSnapshotSchema, default: undefined },
     /**
      * Which batches this line drew stock from, and how much from each.
      *
@@ -411,6 +446,20 @@ const OrderSchema = new Schema<OrderDoc>(
     inventoryReversed: { type: Boolean, default: false },
 
     /**
+     * Set true the first time this order's COUPON is released.
+     *
+     * A coupon's use is consumed when the order is placed, but a
+     * cancelled or returned order never completed — so the use is given
+     * back. Without this, a `usageLimit: 1` coupon was burned by a dead
+     * order and the next customer was told "Coupon limit reached" even
+     * though nobody had ever received a discount.
+     *
+     * Claimed ATOMICALLY (like `inventoryReversed`) so two concurrent
+     * cancel requests cannot both give the use back.
+     */
+    couponReleased: { type: Boolean, default: false },
+
+    /**
      * Client-supplied idempotency key (the `Idempotency-Key` header).
      *
      * A retried create-order request carries the same key and returns the
@@ -485,6 +534,15 @@ const OrderSchema = new Schema<OrderDoc>(
 );
 
 OrderSchema.index({ customer: 1, createdAt: -1 });
+
+/**
+ * The guest claim looks orders up by the email in the guest snapshot.
+ *
+ * Without this index the transfer would be a collection scan. It is
+ * sparse — a registered-customer order has no `guestInfo`, and those
+ * orders are never part of a claim.
+ */
+OrderSchema.index({ 'guestInfo.email': 1 });
 
 /**
  * Auto-mint an order number AND invoice number before validation when

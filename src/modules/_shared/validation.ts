@@ -168,12 +168,19 @@ export function sizeInMl(size: string): number {
  * `quantity` is the number of bottles. The millilitres are derived
  * server-side from `size`, so the client cannot request an inconsistent
  * line.
+ *
+ * `atomizer` is the id of the bottle the line ships in. It is OPTIONAL
+ * at the schema level so the client is not forced to send it — but the
+ * order pipeline REQUIRES one for every online line, and rejects a
+ * line whose atomizer is not compatible with its size. The price is
+ * always read from the database, never from the request.
  */
 export const orderItemInput = z
   .object({
     product: objectId,
     size: productSizeEnum,
     quantity: bottleQty,
+    atomizer: objectId.optional(),
   })
   .strict();
 export type OrderItemInput = z.infer<typeof orderItemInput>;

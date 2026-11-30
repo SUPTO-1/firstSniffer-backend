@@ -25,6 +25,11 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
       email: result.email,
       expiresAt: result.expiresAt,
       emailSent: result.emailSent,
+      /**
+       * How many guest orders will move onto the account once the code
+       * is verified. Zero for an ordinary registration.
+       */
+      claimedOrders: result.claimedOrders ?? 0,
     },
   });
 });
@@ -33,13 +38,23 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
  * Verify the registration code and sign the customer in.
  *
  * This is where the JWT is finally issued and the auth cookie is set.
+ *
+ * It is also where a guest's orders are transferred onto the account they
+ * have just registered — the customer has proved they own the mailbox by
+ * this point, which is the only proof that makes the transfer safe.
  */
 export const verifyOtp = asyncHandler(async (req: Request, res: Response) => {
   const result = await service.verifyOtpAndActivate(req.body.email, req.body.otp);
   setAuthCookie(res, result.token);
   return sendResponse(res, {
     message: 'Email verified. Welcome!',
-    data: result.user,
+    data: {
+      ...result.user,
+      /**
+       * How many guest orders were actually moved onto the account.
+       */
+      claimedOrders: result.claimedOrders,
+    },
   });
 });
 

@@ -23,7 +23,9 @@ import {
   connectTestDb,
   disconnectTestDb,
   clearTestDb,
+  seedAtomizers,
   seedTaxonomy,
+  line,
   type TaxonomyFixture,
 } from './harness';
 
@@ -44,6 +46,8 @@ let app: ReturnType<typeof createApp>;
 let tax: TaxonomyFixture;
 
 let PRODUCT_ID: string;
+/** A bottle that comes in every size — the compatible default. */
+let ATOMIZER_ID: string;
 let ADMIN_ID: string;
 
 /** The 30ml decant costs ৳1,250 — a round base for percentage maths. */
@@ -78,6 +82,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTestDb();
   tax = await seedTaxonomy();
+  // A bottle for every selling size — order lines must name one.
+  ATOMIZER_ID = String((await seedAtomizers()).universal);
 
   const product = await Product.create({
     name: 'Dior Sauvage',
@@ -187,7 +193,7 @@ async function placeOrder(paymentMethodId?: string, quantity = 1) {
   const order = await createOrder({
     guestInfo: GUEST_INFO,
     orderSource: 'online',
-    items: [{ product: PRODUCT_ID, size: '30ml', quantity }],
+    items: [line(PRODUCT_ID, '30ml', quantity, ATOMIZER_ID)],
     shippingAddress: SHIPPING,
     ...(paymentMethodId ? { paymentMethod: paymentMethodId } : {}),
   }, ADMIN_ID);
@@ -452,7 +458,7 @@ describe('Order creation snapshots the advance terms', () => {
     const order = await createOrder({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '10ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '10ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: methodId,
     }, ADMIN_ID);
@@ -485,7 +491,7 @@ describe('The backend ignores anything the client claims', () => {
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: methodId,
       // A client trying to dictate the amount.
@@ -502,7 +508,7 @@ describe('The backend ignores anything the client claims', () => {
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: methodId,
       advancePercent: 1,
@@ -517,7 +523,7 @@ describe('The backend ignores anything the client claims', () => {
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
       paymentMethod: methodId,
       paymentSnapshot: { advanceAmount: 0, advancePercent: 0 },

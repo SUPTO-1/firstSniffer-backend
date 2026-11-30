@@ -15,7 +15,9 @@ import {
   connectTestDb,
   disconnectTestDb,
   clearTestDb,
+  seedAtomizers,
   seedTaxonomy,
+  line,
   type TaxonomyFixture,
 } from './harness';
 
@@ -72,6 +74,9 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTestDb();
   tax = await seedTaxonomy();
+  // A bottle for every selling size — order lines must name one. The id
+  // itself is not needed here: the harness's `line()` helper reads it.
+  await seedAtomizers();
 
   const product = await Product.create({
     name: 'Dior Sauvage',
@@ -148,7 +153,7 @@ describe('POST /api/orders — guest checkout at the route boundary', () => {
     const res = await request(app).post('/api/orders').send({
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
     });
 
@@ -160,7 +165,7 @@ describe('POST /api/orders — guest checkout at the route boundary', () => {
   it('rejects a request with NO identity at all (neither customer nor guestInfo)', async () => {
     const res = await request(app).post('/api/orders').send({
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
     });
 
@@ -173,7 +178,7 @@ describe('POST /api/orders — guest checkout at the route boundary', () => {
       customer: CUSTOMER_ID,
       guestInfo: GUEST_INFO,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
     });
 
@@ -185,7 +190,7 @@ describe('POST /api/orders — guest checkout at the route boundary', () => {
     const res = await request(app).post('/api/orders').send({
       guestInfo: { ...GUEST_INFO, phone: '12345' },
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
     });
 
@@ -196,7 +201,7 @@ describe('POST /api/orders — guest checkout at the route boundary', () => {
     const res = await request(app).post('/api/orders').send({
       guestInfo: { ...GUEST_INFO, name: '' },
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
     });
 
@@ -209,7 +214,7 @@ describe('POST /api/orders — guest checkout at the route boundary', () => {
     const res = await request(app).post('/api/orders').send({
       customer: CUSTOMER_ID,
       orderSource: 'online',
-      items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+      items: [line(PRODUCT_ID, '30ml', 1)],
       shippingAddress: SHIPPING,
     });
 
@@ -227,7 +232,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       '' // no authenticated actor
@@ -252,7 +257,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '5ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -261,7 +266,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '5ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -284,7 +289,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: guestA,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '5ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -293,7 +298,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: guestB,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '5ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -334,7 +339,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '5ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -353,7 +358,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -379,7 +384,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       '' // no actor
@@ -395,7 +400,7 @@ describe('Guest identity and order data', () => {
       {
         customer: CUSTOMER_ID,
         orderSource: 'manual',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       ADMIN_ID
@@ -411,7 +416,7 @@ describe('Guest identity and order data', () => {
       {
         customer: CUSTOMER_ID,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       CUSTOMER_ID
@@ -426,7 +431,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -443,7 +448,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '5ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -452,7 +457,7 @@ describe('Guest identity and order data', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '5ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -471,7 +476,7 @@ describe('Public order lookup by secure token', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -493,7 +498,7 @@ describe('Public order lookup by secure token', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -536,7 +541,7 @@ describe('Rate limiting on anonymous order creation', () => {
       const res = await request(app).post('/api/orders').send({
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '5ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '5ml', 1)],
         shippingAddress: SHIPPING,
       });
       statuses.push(res.status);
@@ -563,7 +568,7 @@ describe('Inventory behaviour for guest orders', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 2 }],
+        items: [line(PRODUCT_ID, '30ml', 2)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -578,7 +583,7 @@ describe('Inventory behaviour for guest orders', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -599,7 +604,7 @@ describe('Inventory behaviour for guest orders', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -618,7 +623,7 @@ describe('Inventory behaviour for guest orders', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 4 }],
+        items: [line(PRODUCT_ID, '30ml', 4)],
         shippingAddress: SHIPPING,
       },
       ''
@@ -641,7 +646,7 @@ describe('Payment details captured at checkout', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
         paymentDetails: {
           senderMobile: '01711111111',
@@ -661,7 +666,7 @@ describe('Payment details captured at checkout', () => {
       {
         guestInfo: GUEST_INFO,
         orderSource: 'online',
-        items: [{ product: PRODUCT_ID, size: '30ml', quantity: 1 }],
+        items: [line(PRODUCT_ID, '30ml', 1)],
         shippingAddress: SHIPPING,
       },
       ''

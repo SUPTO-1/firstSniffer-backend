@@ -7,9 +7,11 @@ import {
   connectTestDb,
   disconnectTestDb,
   clearTestDb,
+  seedAtomizers,
   seedTaxonomy,
   seedProducts,
   seedInventory,
+  line,
   type TaxonomyFixture,
 } from './harness';
 import { Combo } from '../modules/combo/combo.model';
@@ -76,6 +78,9 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTestDb();
   tax = await seedTaxonomy();
+  // A bottle for every selling size — order lines must name one. The id
+  // itself is not needed here: the harness's `line()` helper reads it.
+  await seedAtomizers();
   const ids = await seedProducts(tax, [
     { name: 'Sauvage', brand: tax.brands.Dior, prices: [250] },
     { name: 'Bleu de Chanel', brand: tax.brands.Chanel, prices: [400] },
@@ -283,13 +288,14 @@ describe('POST /api/public/order-preview/calculate — the storefront pricing', 
     const res = await request(app)
       .post('/api/public/order-preview/calculate')
       .send({
-        items: [{ product: String(productId), size: '3ml', quantity: 2 }],
+        items: [line(String(productId), '3ml', 2)],
         shippingZone: 'inside-ctg',
       })
       .expect(200);
 
     const data = res.body.data;
-    expect(data.subtotal).toBe(500);
+    /* 250 (the fragrance) + 30 (the bottle) = 280 per bottle, × 2. */
+    expect(data.subtotal).toBe(560);
     expect(data.discount).toBe(0);
     expect(data.total).toBe(data.subtotal + data.shippingCharge);
     expect(data.items).toHaveLength(1);
@@ -302,15 +308,15 @@ describe('POST /api/public/order-preview/calculate — the storefront pricing', 
     const res = await request(app)
       .post('/api/public/order-preview/calculate')
       .send({
-        items: [{ product: String(productId), size: '3ml', quantity: 1 }],
+        items: [line(String(productId), '3ml', 1)],
         combos: [{ combo: String(combo._id), quantity: 1 }],
         shippingZone: 'inside-ctg',
       })
       .expect(200);
 
     const data = res.body.data;
-    /* 250 (the bottle) + 500 (the bundle). */
-    expect(data.subtotal).toBe(750);
+    /* 250 (the fragrance) + 30 (the bottle) + 500 (the bundle). */
+    expect(data.subtotal).toBe(780);
     expect(data.combos).toHaveLength(1);
     expect(data.combos[0].inStock).toBe(true);
   });
@@ -321,7 +327,7 @@ describe('POST /api/public/order-preview/calculate — the storefront pricing', 
     const res = await request(app)
       .post('/api/public/order-preview/calculate')
       .send({
-        items: [{ product: String(productId), size: '3ml', quantity: 2 }],
+        items: [line(String(productId), '3ml', 2)],
         shippingZone: 'inside-ctg',
         couponCode: 'SAVE50',
       })
@@ -336,7 +342,7 @@ describe('POST /api/public/order-preview/calculate — the storefront pricing', 
     await request(app)
       .post('/api/public/order-preview/calculate')
       .send({
-        items: [{ product: String(productId), size: '3ml', quantity: 2 }],
+        items: [line(String(productId), '3ml', 2)],
         shippingZone: 'inside-ctg',
       })
       .expect(200);
@@ -353,7 +359,7 @@ describe('POST /api/public/order-preview/calculate — the storefront pricing', 
     await request(app)
       .post('/api/public/order-preview/calculate')
       .send({
-        items: [{ product: String(productId), size: '3ml', quantity: 1 }],
+        items: [line(String(productId), '3ml', 1)],
         shippingZone: 'inside-ctg',
       })
       .expect(200);
