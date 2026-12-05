@@ -73,6 +73,8 @@ const baseFields = {
   name: z.string().trim().min(2).max(120),
   slug: slugLike.optional(),
   description: z.string().trim().max(4000).optional().default(''),
+  /* The name of the perfume this one duplicates. Plain text — never a link. */
+  dupeOf: z.string().trim().max(120).optional().default(''),
   brand: objectId,
   genres: z.array(objectId).optional().default([]),
   notes: notesBlockSchema.optional(),
@@ -103,6 +105,8 @@ const updateFields = {
   name: z.string().trim().min(2).max(120).optional(),
   slug: slugLike.optional(),
   description: z.string().trim().max(4000).optional(),
+  /* The name of the perfume this one duplicates. Plain text — never a link. */
+  dupeOf: z.string().trim().max(120).optional(),
   brand: objectId.optional(),
   genres: z.array(objectId).optional(),
   notes: notesBlockSchema.optional(),

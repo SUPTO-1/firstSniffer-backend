@@ -164,6 +164,19 @@ const ProductSchema = new Schema<ProductDoc>(
       maxlength: 4000,
       default: '',
     },
+    /**
+     * The name of the perfume this one duplicates.
+     *
+     * A NAME, not a relation — the storefront renders it as plain text and
+     * never links it to another product. It is a hint for the shopper, not a
+     * data relationship.
+     */
+    dupeOf: {
+      type: String,
+      trim: true,
+      maxlength: 120,
+      default: '',
+    },
     notes: { type: ProductNotesSchema, default: () => ({}) },
     /**
      * The product's own FAQ list — at most 3 question/answer pairs.

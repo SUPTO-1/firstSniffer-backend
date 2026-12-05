@@ -88,6 +88,27 @@ export function formatDate(value: Date | string | undefined | null): string {
 }
 
 /**
+ * The bottle (atomizer) an order line ships in, as an HTML line.
+ *
+ * The customer chose the bottle and paid a per-bottle add-on for it, so
+ * the receipt says which one and what it cost. The values come from the
+ * order's snapshot, so an admin renaming or re-pricing a bottle later
+ * cannot rewrite an email that was already sent.
+ *
+ * Returns an EMPTY STRING for lines with no bottle — orders placed before
+ * bottles were required simply have none to show.
+ */
+function atomizerLineHtml(
+  atomizer: OrderEmailLine['atomizer']
+): string {
+  if (!atomizer) return '';
+  const size = atomizer.size ? ` · ${atomizer.size}` : '';
+  return `<p style="margin:2px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:11px; color:${BRAND.muted};">Bottle: ${escapeHtml(
+    atomizer.name
+  )}${escapeHtml(size)} (+${escapeHtml(formatBDT(atomizer.additionalPrice))})</p>`;
+}
+
+/**
  * Format a date AND time as `12 Oct 2026, 10:04 PM`.
  *
  * `formatDate` deliberately has no time component — the confirmation
@@ -130,9 +151,21 @@ function layout(options: {
    * `FALLBACK_STORE_ADDRESS`.
    */
   storeAddress?: string | null;
+  /**
+   * WHY THE READER IS GETTING THIS EMAIL.
+   *
+   * The default line explains that the reader has an account or placed
+   * an order — true for every customer-facing email, and false for the
+   * store's own new-order alert, which is sent to the owner and is about
+   * somebody else's order. So the reason is overridable.
+   */
+  footerReason?: string;
 }): string {
   const storeAddress =
     options.storeAddress?.trim() || FALLBACK_STORE_ADDRESS;
+  const footerReason =
+    options.footerReason?.trim() ||
+    `You are receiving this message because you have an account or placed an order with ${STORE_NAME}.`;
 
   return `<!DOCTYPE html>
 <html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
@@ -185,7 +218,7 @@ ${options.body}
           <tr>
             <td class="fs-pad" style="padding:24px 32px 28px; background-color:${BRAND.surface}; border-top:1px solid ${BRAND.line};">
               <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:12px; line-height:18px; color:${BRAND.muted};">
-                You are receiving this message because you have an account or placed an order with ${STORE_NAME}.
+                ${escapeHtml(footerReason)}
               </p>
               <p style="margin:10px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:12px; line-height:18px; color:${BRAND.muted};">
                 Need help? Reply to this email or contact us through the store.
@@ -347,6 +380,18 @@ export interface OrderEmailLine {
   quantity: number;
   unitPrice: number;
   totalPrice: number;
+  /**
+   * The bottle (atomizer) the line ships in, and what it was charged at.
+   *
+   * From the order's snapshot — so a later admin edit to a bottle's
+   * name or price cannot rewrite an email that was already sent.
+   * Optional: orders placed before bottles were required have none.
+   */
+  atomizer?: {
+    name: string;
+    size: string;
+    additionalPrice: number;
+  } | null;
 }
 
 export interface OrderEmailPayload {
@@ -364,6 +409,16 @@ export interface OrderEmailPayload {
   advancePercent: number;
   advanceAmount: number;
   remainingOnDelivery: number;
+  /**
+   * TRUE when the WHOLE amount is due up front — the "Pay Full Amount"
+   * option. The heading says "full payment" instead of "0%", because a
+   * 0% advance would read as "pay nothing now".
+   */
+  payFullAmount?: boolean;
+  /** The advance option's label at order time. */
+  advanceOptionName?: string | null;
+  /** The advance option's description at order time. */
+  advanceOptionDescription?: string | null;
   paymentMethodName?: string | null;
   /** Admin-authored instructions for the selected payment method. */
   paymentInstructions?: string[];
@@ -412,6 +467,7 @@ export function buildOrderConfirmationEmail(payload: OrderEmailPayload): {
       <td style="padding:12px 0; border-bottom:1px solid ${BRAND.line};">
         <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:14px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(item.name)}</p>
         <p style="margin:2px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:12px; color:${BRAND.muted};">${escapeHtml(item.size)} · ${escapeHtml(item.quantity)} × ${escapeHtml(formatBDT(item.unitPrice))}</p>
+        ${atomizerLineHtml(item.atomizer)}
       </td>
       <td align="right" valign="top" style="padding:12px 0; border-bottom:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:14px; color:${BRAND.ink}; white-space:nowrap;">${escapeHtml(formatBDT(item.totalPrice))}</td>
     </tr>`
@@ -436,14 +492,41 @@ export function buildOrderConfirmationEmail(payload: OrderEmailPayload): {
   ].join('\n');
 
   /* ----- Payment block ----- */
+  /**
+   * The advance block.
+   *
+   * THREE BRANCHES
+   *
+   *   - "Pay Full Amount" — the whole total is due now. The heading says
+   *     "Full payment required", NOT "Advance payment (0%)": a 0%
+   *     advance would read as "pay nothing up front", which is the
+   *     exact opposite of what the customer chose.
+   *
+   *   - A named advance option — the heading carries the option's name
+   *     and its description, so the email still shows the customer what
+   *     they read at checkout.
+   *
+   *   - No advance — everything on delivery.
+   */
+  const advanceHeading = p.payFullAmount
+    ? 'Full payment required'
+    : p.advanceOptionName
+      ? `Advance payment — ${p.advanceOptionName}`
+      : `Advance payment (${p.advancePercent}%)`;
+
+  const advanceDescription = p.advanceOptionDescription
+    ? `<p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:13px; line-height:21px; color:${BRAND.muted};">${escapeHtml(p.advanceOptionDescription)}</p>`
+    : '';
+
   const advanceBlock = p.advanceRequired
     ? panel(
-        `${label(`Advance payment (${p.advancePercent}%)`)}
+        `${label(advanceHeading)}
          <p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:20px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(formatBDT(p.advanceAmount))}</p>
+         ${advanceDescription}
          <p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:14px; line-height:22px; color:#333333;">Send this amount through the payment method you selected, then submit the sender mobile number and transaction ID so we can verify it.</p>
          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
            <tr>
-             <td style="padding:8px 0; border-top:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Remaining on delivery</td>
+             <td style="padding:8px 0; border-top:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">${p.payFullAmount ? 'Due on delivery' : 'Remaining on delivery'}</td>
              <td align="right" style="padding:8px 0; border-top:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:15px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(formatBDT(p.remainingOnDelivery))}</td>
            </tr>
          </table>`
@@ -549,10 +632,14 @@ ${paragraph(
     `Placed on ${formatDate(p.orderDate)}.`,
     '',
     'YOUR ITEMS',
-    ...p.items.map(
-      (item) =>
-        `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`
-    ),
+    ...p.items.flatMap((item) => [
+      `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`,
+      ...(item.atomizer
+        ? [
+            `  Bottle: ${item.atomizer.name}${item.atomizer.size ? ` · ${item.atomizer.size}` : ''} (+${formatBDT(item.atomizer.additionalPrice)})`,
+          ]
+        : []),
+    ]),
     '',
     `Subtotal: ${formatBDT(p.subtotal)}`,
     ...(p.discount > 0
@@ -562,7 +649,15 @@ ${paragraph(
     `Total payable: ${formatBDT(p.total)}`,
     '',
     p.advanceRequired
-      ? `ADVANCE PAYMENT (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}\nRemaining on delivery: ${formatBDT(p.remainingOnDelivery)}`
+      ? [
+          p.payFullAmount
+            ? `FULL PAYMENT REQUIRED: ${formatBDT(p.advanceAmount)}`
+            : p.advanceOptionName
+              ? `ADVANCE PAYMENT — ${p.advanceOptionName} (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}`
+              : `ADVANCE PAYMENT (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}`,
+          ...(p.advanceOptionDescription ? [p.advanceOptionDescription] : []),
+          `${p.payFullAmount ? 'Due on delivery' : 'Remaining on delivery'}: ${formatBDT(p.remainingOnDelivery)}`,
+        ].join('\n')
       : `PAYMENT ON DELIVERY: ${formatBDT(p.total)}`,
     ...(p.paymentMethodName
       ? [
@@ -596,6 +691,283 @@ ${paragraph(
       preheader: `Order ${p.orderNumber} confirmed — total ${formatBDT(p.total)}.`,
       body,
       storeAddress: p.storeAddress,
+    }),
+    text,
+  };
+}
+
+/* ------------------------------------------------------------------
+ *  New-order notification (to the store owner)
+ * ------------------------------------------------------------------ */
+
+export interface AdminNewOrderEmailPayload {
+  /** The order number, e.g. `FS-2026-000148`. */
+  orderNumber: string;
+  /** The invoice number, when the order has one. */
+  invoiceNumber?: string | null;
+  /** When the order was placed. */
+  orderDate: Date | string;
+  /** Who placed it — the customer's name. */
+  customerName: string;
+  /** The customer's phone number, so the admin can call them quickly. */
+  customerPhone?: string | null;
+  /** The customer's email address. */
+  customerEmail?: string | null;
+  /** Whether this was a guest checkout or a registered account. */
+  isGuest: boolean;
+  /** The order's lines. */
+  items: OrderEmailLine[];
+  subtotal: number;
+  discount: number;
+  couponCode?: string | null;
+  shippingCharge: number;
+  total: number;
+  /** The payment method the customer chose. */
+  paymentMethodName?: string | null;
+  /** Whether an advance is due now. */
+  advanceRequired: boolean;
+  advancePercent: number;
+  advanceAmount: number;
+  remainingOnDelivery: number;
+  /** TRUE when the whole amount is due up front (the "Pay Full Amount" option). */
+  payFullAmount?: boolean;
+  /** The advance option's label at order time. */
+  advanceOptionName?: string | null;
+  /** The customer's submitted payment evidence. */
+  senderMobile?: string | null;
+  transactionId?: string | null;
+  /** Where it is going. */
+  deliveryAddress: {
+    name?: string | null;
+    phone?: string | null;
+    area?: string | null;
+    district?: string | null;
+    address?: string | null;
+  };
+  /** A link to the order in the admin dashboard. */
+  adminOrderUrl?: string | null;
+  /** The store's address, shown in the email header. */
+  storeAddress?: string | null;
+}
+
+/**
+ * THE NEW-ORDER NOTIFICATION — THE "ATTENTION" EMAIL TO THE STORE.
+ *
+ * WHY THIS EXISTS
+ * ---------------
+ * The customer gets a confirmation; the shop owner got nothing. So a new
+ * order only surfaced when the owner happened to open the dashboard —
+ * which on a quiet afternoon means a customer waits hours for a reply
+ * about their payment, and on a busy one it is missed entirely.
+ *
+ * This email is the shop's alarm bell: one message per order, saying
+ * what was ordered, who ordered it, how much is due now, and where it is
+ * going.
+ *
+ * WHAT IT DELIBERATELY DOES NOT CONTAIN
+ * -------------------------------------
+ * The full customer address is shown, because the owner has to deliver
+ * the parcel and needs the address. Nothing else about the customer is
+ * included beyond what the order itself records — this is a fulfilment
+ * notice, not a marketing list.
+ */
+export function buildAdminNewOrderEmail(payload: AdminNewOrderEmailPayload): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const p = payload;
+
+  /* ----- Line items ----- */
+  const itemRows = p.items
+    .map(
+      (item) => `<tr>
+      <td style="padding:12px 0; border-bottom:1px solid ${BRAND.line};">
+        <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:14px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(item.name)}</p>
+        <p style="margin:2px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:12px; color:${BRAND.muted};">${escapeHtml(item.size)} · ${escapeHtml(item.quantity)} × ${escapeHtml(formatBDT(item.unitPrice))}</p>
+        ${atomizerLineHtml(item.atomizer)}
+      </td>
+      <td align="right" valign="top" style="padding:12px 0; border-bottom:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:14px; color:${BRAND.ink}; white-space:nowrap;">${escapeHtml(formatBDT(item.totalPrice))}</td>
+    </tr>`
+    )
+    .join('\n');
+
+  /* ----- Totals ----- */
+  const totalRows = [
+    row([{ label: 'Subtotal', value: formatBDT(p.subtotal) }]),
+    ...(p.discount > 0
+      ? [
+          row([
+            {
+              label: p.couponCode ? `Discount (${p.couponCode})` : 'Discount',
+              value: `-${formatBDT(p.discount)}`,
+            },
+          ]),
+        ]
+      : []),
+    row([{ label: 'Shipping', value: formatBDT(p.shippingCharge) }]),
+    row([{ label: 'Total payable', value: formatBDT(p.total), strong: true }]),
+  ].join('\n');
+
+  /* ----- What is due NOW ----- */
+  const dueHeading = p.payFullAmount
+    ? 'Full amount due now'
+    : p.advanceOptionName
+      ? `Advance due now — ${p.advanceOptionName}`
+      : `Advance due now (${p.advancePercent}%)`;
+
+  const paymentBlock = p.advanceRequired
+    ? panel(
+        `${label(dueHeading)}
+         <p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:20px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(formatBDT(p.advanceAmount))}</p>
+         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+           <tr>
+             <td style="padding:8px 0; border-top:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Remaining on delivery</td>
+             <td align="right" style="padding:8px 0; border-top:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:15px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(formatBDT(p.remainingOnDelivery))}</td>
+           </tr>
+         </table>`
+      )
+    : panel(
+        `${label('Payment on delivery')}
+         <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:18px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(formatBDT(p.total))}</p>
+         <p style="margin:8px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; line-height:21px; color:${BRAND.muted};">No advance was taken. The full amount is due when the parcel arrives.</p>`
+      );
+
+  /* ----- The customer's submitted payment evidence ----- */
+  const evidenceBlock =
+    p.senderMobile || p.transactionId
+      ? panel(
+          `${label('Payment evidence to verify')}
+           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+             ${
+               p.senderMobile
+                 ? `<tr><td style="padding:6px 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Sender mobile</td><td align="right" style="padding:6px 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.ink};">${escapeHtml(p.senderMobile)}</td></tr>`
+                 : ''
+             }
+             ${
+               p.transactionId
+                 ? `<tr><td style="padding:6px 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Transaction ID</td><td align="right" style="padding:6px 0; font-family:'Courier New',Courier,monospace; font-size:13px; color:${BRAND.ink};">${escapeHtml(p.transactionId)}</td></tr>`
+                 : ''
+             }
+           </table>`
+        )
+      : '';
+
+  /* ----- Delivery address ----- */
+  const addressLines = [
+    p.deliveryAddress.name,
+    p.deliveryAddress.address,
+    [p.deliveryAddress.area, p.deliveryAddress.district].filter(Boolean).join(', '),
+    p.deliveryAddress.phone,
+  ].filter(Boolean) as string[];
+
+  const addressBlock = panel(
+    `${label('Deliver to')}
+     ${addressLines
+       .map(
+         (line, index) =>
+           `<p style="margin:${index === 0 ? '0' : '2px'} 0 0; font-family:Arial,Helvetica,sans-serif; font-size:14px; line-height:22px; color:${index === 0 ? BRAND.ink : '#333333'};${index === 0 ? ' font-weight:bold;' : ''}">${escapeHtml(line)}</p>`
+       )
+       .join('')}`
+  );
+
+  const cta = p.adminOrderUrl
+    ? button(p.adminOrderUrl, 'Open this order')
+    : '';
+
+  const body = `${heading('New order received')}
+${paragraph(
+  `A new order has come in and needs your attention. Order ${p.orderNumber} was placed on ${formatDate(p.orderDate)}.`
+)}
+${panel(
+  `${label('Order number')}
+   <p style="margin:0; font-family:'Courier New',Courier,monospace; font-size:20px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(p.orderNumber)}</p>
+   ${p.invoiceNumber ? `<p style="margin:6px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Invoice ${escapeHtml(p.invoiceNumber)}</p>` : ''}`
+)}
+${panel(
+  `${label('Customer')}
+   <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:15px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(p.customerName)}</p>
+   <p style="margin:4px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">${escapeHtml(p.isGuest ? 'Guest checkout' : 'Registered customer')}</p>
+   ${p.customerPhone ? `<p style="margin:4px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Phone: ${escapeHtml(p.customerPhone)}</p>` : ''}
+   ${p.customerEmail ? `<p style="margin:4px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Email: ${escapeHtml(p.customerEmail)}</p>` : ''}`
+)}
+${cta}
+${label('Items')}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 24px;">
+  ${itemRows || `<tr><td style="padding:12px 0; font-family:Arial,Helvetica,sans-serif; font-size:14px; color:${BRAND.muted};">No items.</td></tr>`}
+</table>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 24px;">
+  ${totalRows}
+</table>
+${p.paymentMethodName ? panel(`${label('Payment method')}<p style="margin:0; font-family:Georgia,'Times New Roman',serif; font-size:18px; color:${BRAND.ink};">${escapeHtml(p.paymentMethodName)}</p>`) : ''}
+${paymentBlock}
+${evidenceBlock}
+${addressBlock}`;
+
+  const text = [
+    'NEW ORDER — needs your attention.',
+    '',
+    `Order ${p.orderNumber}${p.invoiceNumber ? ` (invoice ${p.invoiceNumber})` : ''}`,
+    `Placed on ${formatDate(p.orderDate)}.`,
+    '',
+    'CUSTOMER',
+    `- ${p.customerName} (${p.isGuest ? 'Guest checkout' : 'Registered customer'})`,
+    ...(p.customerPhone ? [`- Phone: ${p.customerPhone}`] : []),
+    ...(p.customerEmail ? [`- Email: ${p.customerEmail}`] : []),
+    '',
+    'ITEMS',
+    ...p.items.flatMap((item) => [
+      `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`,
+      ...(item.atomizer
+        ? [
+            `  Bottle: ${item.atomizer.name}${item.atomizer.size ? ` · ${item.atomizer.size}` : ''} (+${formatBDT(item.atomizer.additionalPrice)})`,
+          ]
+        : []),
+    ]),
+    '',
+    `Subtotal: ${formatBDT(p.subtotal)}`,
+    ...(p.discount > 0
+      ? [`Discount${p.couponCode ? ` (${p.couponCode})` : ''}: -${formatBDT(p.discount)}`]
+      : []),
+    `Shipping: ${formatBDT(p.shippingCharge)}`,
+    `Total payable: ${formatBDT(p.total)}`,
+    ...(p.paymentMethodName ? ['', `PAYMENT METHOD: ${p.paymentMethodName}`] : []),
+    '',
+    p.advanceRequired
+      ? [
+          p.payFullAmount
+            ? `FULL AMOUNT DUE NOW: ${formatBDT(p.advanceAmount)}`
+            : p.advanceOptionName
+              ? `ADVANCE DUE NOW — ${p.advanceOptionName} (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}`
+              : `ADVANCE DUE NOW (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}`,
+          `Remaining on delivery: ${formatBDT(p.remainingOnDelivery)}`,
+        ].join('\n')
+      : `PAYMENT ON DELIVERY: ${formatBDT(p.total)}`,
+    ...(p.senderMobile || p.transactionId
+      ? [
+          '',
+          'PAYMENT EVIDENCE TO VERIFY',
+          ...(p.senderMobile ? [`Sender mobile: ${p.senderMobile}`] : []),
+          ...(p.transactionId ? [`Transaction ID: ${p.transactionId}`] : []),
+        ]
+      : []),
+    '',
+    'DELIVER TO',
+    ...addressLines.map((line) => `- ${line}`),
+    ...(p.adminOrderUrl ? ['', `OPEN THIS ORDER: ${p.adminOrderUrl}`] : []),
+  ].join('\n');
+
+  return {
+    subject: `New order ${p.orderNumber} — ${formatBDT(p.total)}`,
+    html: layout({
+      title: `New order ${p.orderNumber}`,
+      preheader: `New order ${p.orderNumber} — total ${formatBDT(p.total)}.`,
+      body,
+      storeAddress: p.storeAddress,
+      /* The default footer line explains that the reader placed an
+       * order — true for a customer, false for the shop owner, who is
+       * being told about somebody ELSE's order. */
+      footerReason: `You are receiving this message because a new order was placed on the ${STORE_NAME} store.`,
     }),
     text,
   };
@@ -654,6 +1026,7 @@ function statusEmailItemRows(items: OrderEmailLine[]): string {
       <td style="padding:12px 0; border-bottom:1px solid ${BRAND.line};">
         <p style="margin:0; font-family:Arial,Helvetica,sans-serif; font-size:14px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(item.name)}</p>
         <p style="margin:2px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:12px; color:${BRAND.muted};">${escapeHtml(item.size)} · ${escapeHtml(item.quantity)} × ${escapeHtml(formatBDT(item.unitPrice))}</p>
+        ${atomizerLineHtml(item.atomizer)}
       </td>
       <td align="right" valign="top" style="padding:12px 0; border-bottom:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:14px; color:${BRAND.ink}; white-space:nowrap;">${escapeHtml(formatBDT(item.totalPrice))}</td>
     </tr>`
@@ -745,10 +1118,14 @@ ${paragraph(
     `Order total: ${formatBDT(p.total)}`,
     '',
     'YOUR ITEMS',
-    ...p.items.map(
-      (item) =>
-        `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`
-    ),
+    ...p.items.flatMap((item) => [
+      `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`,
+      ...(item.atomizer
+        ? [
+            `  Bottle: ${item.atomizer.name}${item.atomizer.size ? ` · ${item.atomizer.size}` : ''} (+${formatBDT(item.atomizer.additionalPrice)})`,
+          ]
+        : []),
+    ]),
     '',
     'DELIVERING TO',
     ...[
@@ -853,10 +1230,14 @@ ${paragraph(
     paymentText,
     '',
     'CANCELLED ITEMS',
-    ...p.items.map(
-      (item) =>
-        `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`
-    ),
+    ...p.items.flatMap((item) => [
+      `- ${item.name} (${item.size}) x${item.quantity} — ${formatBDT(item.totalPrice)}`,
+      ...(item.atomizer
+        ? [
+            `  Bottle: ${item.atomizer.name}${item.atomizer.size ? ` · ${item.atomizer.size}` : ''} (+${formatBDT(item.atomizer.additionalPrice)})`,
+          ]
+        : []),
+    ]),
     '',
     'If you did not expect this cancellation, reply to this email and we will look into it.',
   ].join('\n');

@@ -13,6 +13,7 @@ import {
   shippingZoneEnum,
 } from '../_shared/validation';
 import { BD_MOBILE_REGEX } from '../user/user.constants';
+import { DELIVERY_PARTNER_IDS } from '../deliveryPartner/deliveryPartner.service';
 
 const shippingAddressInput = z
   .object({
@@ -83,7 +84,23 @@ export const calculateOrderSchema = z
   .object({
     items: z.array(orderItemInput).default([]),
     combos: z.array(orderComboItemInput).optional(),
-    shippingZone: shippingZoneEnum,
+    /**
+     * The id of the chosen shipping option. ONLY AN ID — there is
+     * deliberately no price field for the client to fill in, so a
+     * tampered request cannot change what the customer is charged. The
+     * price is read from the `ShippingOption` document.
+     */
+    shippingOptionId: objectId.optional(),
+    shippingZone: shippingZoneEnum.optional(),
+    /**
+     * The id of the delivery partner (courier) the customer chose.
+     *
+     * Validated against the KNOWN ids at the schema layer, so an
+     * unknown courier is rejected with a 400 before any order work is
+     * done. The partner never affects the price — it records WHO
+     * carries the parcel.
+     */
+    deliveryPartnerId: z.enum(DELIVERY_PARTNER_IDS as [string, ...string[]]).optional(),
     couponCode: z
       .string()
       .trim()
@@ -163,6 +180,36 @@ export const createOrderSchema = z
      * back to deriving the zone from the district.
      */
     shippingZone: shippingZoneEnum.optional(),
+    /**
+     * The id of the chosen shipping option. ONLY AN ID — the price comes
+     * from the database. Optional because an admin entering an order by
+     * hand has no delivery radio and falls back to the zone.
+     */
+    shippingOptionId: objectId.optional(),
+    /**
+     * The id of the delivery partner (courier) the customer chose.
+     *
+     * Validated against the KNOWN ids, so an unknown courier is rejected
+     * with a 400 before the order is created. The partner never affects
+     * the price — it records WHO carries the parcel.
+     *
+     * Optional: admin-entered orders have no partner radio, and those
+     * fall back to the recommended partner.
+     */
+    deliveryPartnerId: z.enum(DELIVERY_PARTNER_IDS as [string, ...string[]]).optional(),
+    /**
+     * The id of the chosen advance option.
+     *
+     * ONLY AN ID — there is deliberately no percentage or amount field
+     * for the client to fill in, so a tampered request cannot change
+     * what the customer is charged. The percentage is read from the
+     * `AdvanceOption` document.
+     *
+     * Optional: admin-entered orders and old cached checkout bundles
+     * send no id, and the server falls back to the admin's default
+     * option (or the legacy Settings rule when none is configured).
+     */
+    advanceOptionId: objectId.optional(),
     paymentMethod: objectId.optional(),
     couponCode: z
       .string()

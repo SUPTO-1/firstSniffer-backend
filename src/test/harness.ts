@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import zlib from 'node:zlib';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Product } from '../modules/product/product.model';
 import { InventoryBatch } from '../modules/inventory/inventoryBatch.model';
@@ -165,6 +166,8 @@ export interface ProductSpec {
   prices?: number[];
   aliases?: string[];
   description?: string;
+  /** The name of the perfume this one duplicates. */
+  dupeOf?: string;
   gender?: 'masculine' | 'feminine' | 'unisex';
   isActive?: boolean;
 }
@@ -188,6 +191,7 @@ export async function seedProducts(
       weathers: spec.weathers ?? [],
       times: spec.times ?? [],
       description: spec.description ?? '',
+      dupeOf: spec.dupeOf ?? '',
       gender: spec.gender ?? 'unisex',
       aliases: spec.aliases ?? [],
       isActive: spec.isActive ?? true,
@@ -364,4 +368,91 @@ export function line(
     quantity,
     ...(bottle ? { atomizer: bottle } : {}),
   };
+}
+
+/**
+ * Extracts the visible text from a PDF buffer.
+ *
+ * WHY THIS EXISTS
+ * ---------------
+ * pdfkit writes its page content into a COMPRESSED (`FlateDecode`)
+ * stream, so a `buffer.toString()` search for a string drawn on the page
+ * finds nothing — the bytes are deflated. A test that asserts "the
+ * invoice shows the bottle's name" has to look at the DECODED content
+ * stream to see it.
+ *
+ * HOW THE TEXT IS ENCODED
+ * -----------------------
+ * The invoice uses the base-14 PDF fonts (Helvetica / Helvetica-Bold)
+ * with `/WinAnsiEncoding` and NO embedded font program, so the bytes in
+ * the content stream are plain WinAnsi character codes. pdfkit writes
+ * them as hex strings inside a `TJ` array, one chunk per text run, with
+ * kerning numbers between the chunks:
+ *
+ *     [<466972> 15 <737420536e696666> 10 <6572> 0] TJ
+ *
+ * The numbers in the array are kerning adjustments in thousandths of an
+ * em — they are NOT text and are skipped. The hex chunks are decoded as
+ * WinAnsi and concatenated.
+ *
+ * It is a test helper, not a general PDF parser — it only needs to be
+ * right enough to see the strings this project writes.
+ */
+export function extractPdfText(pdf: Buffer): string {
+  const raw = pdf.toString('latin1');
+  const chunks: string[] = [];
+
+  const streamPattern = /stream\r?\n?([\s\S]*?)\r?\n?endstream/g;
+  let match: RegExpExecArray | null;
+  while ((match = streamPattern.exec(raw)) !== null) {
+    const body = Buffer.from(match[1], 'latin1');
+    let decoded: string;
+    try {
+      decoded = zlib.inflateSync(body).toString('latin1');
+    } catch {
+      /* Not a deflate stream (e.g. an embedded font). Try it raw. */
+      decoded = body.toString('latin1');
+    }
+    chunks.push(decoded);
+  }
+
+  const content = chunks.join('\n');
+  const pieces: string[] = [];
+
+  /* `[<hex> num <hex> ...] TJ` — a show-text array. */
+  const arrayPattern = /\[([^\]]*)\]\s*TJ/g;
+  let array: RegExpExecArray | null;
+  while ((array = arrayPattern.exec(content)) !== null) {
+    const hexPattern = /<([0-9a-fA-F\s]*)>/g;
+    let hex: RegExpExecArray | null;
+    while ((hex = hexPattern.exec(array[1])) !== null) {
+      pieces.push(decodeWinAnsiHex(hex[1]));
+    }
+    pieces.push('\n');
+  }
+
+  /* `(literal) Tj` — a show-text string. */
+  const literalPattern = /\(((?:\\.|[^\\()])*)\)\s*Tj/g;
+  let literal: RegExpExecArray | null;
+  while ((literal = literalPattern.exec(content)) !== null) {
+    pieces.push(
+      literal[1].replace(/\\([()\\])/g, '$1').replace(/\\(\d{1,3})/g, (_m, oct) =>
+        String.fromCharCode(parseInt(oct, 8))
+      )
+    );
+    pieces.push('\n');
+  }
+
+  return pieces.join('');
+}
+
+/** Decodes an even-length hex string of WinAnsi character codes. */
+function decodeWinAnsiHex(hex: string): string {
+  const clean = hex.replace(/\s+/g, '');
+  if (clean.length % 2 !== 0) return '';
+  let out = '';
+  for (let i = 0; i < clean.length; i += 2) {
+    out += String.fromCharCode(parseInt(clean.slice(i, i + 2), 16));
+  }
+  return out;
 }

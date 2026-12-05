@@ -123,6 +123,19 @@ export function buildOrderEmailPayload(
     quantity: item.quantity ?? 1,
     unitPrice: item.unitPrice ?? 0,
     totalPrice: item.totalPrice ?? 0,
+    /**
+     * The bottle the customer chose, and what it was charged at. Read
+     * from the order's SNAPSHOT, so the receipt says what the order
+     * actually says even if the admin has since renamed or re-priced the
+     * bottle.
+     */
+    atomizer: item.atomizer
+      ? {
+          name: item.atomizer.name,
+          size: item.atomizer.size ?? '',
+          additionalPrice: item.atomizer.additionalPrice ?? 0,
+        }
+      : null,
   }));
 
   const comboLines = (order.combos ?? []).map((combo) => ({
@@ -151,6 +164,16 @@ export function buildOrderEmailPayload(
       advancePercent: snapshot?.advancePercent ?? 0,
       advanceAmount: terms.advanceAmount,
       remainingOnDelivery: terms.remainingOnDelivery,
+      /**
+       * The advance-option fields, straight from the FROZEN snapshot.
+       *
+       * They are read from the snapshot, not from the live option
+       * collection, so a later rename or re-percentage of the option
+       * cannot rewrite what the customer was told.
+       */
+      payFullAmount: snapshot?.payFullAmount === true,
+      advanceOptionName: snapshot?.advanceOptionName ?? null,
+      advanceOptionDescription: snapshot?.advanceOptionDescription ?? null,
       paymentMethodName: snapshot?.methodName ?? null,
       paymentInstructions: snapshot?.instructions ?? [],
       paymentAccountNumber: snapshot?.accountNumber ?? null,
