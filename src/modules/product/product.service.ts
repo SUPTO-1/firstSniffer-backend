@@ -140,6 +140,7 @@ export function toPublicProduct(doc: unknown): PublicProduct {
     brand: pickPopulated(raw.brand),
     genres: pickPopulatedArray(raw.genres),
     description: String(raw.description ?? ''),
+    dupeOf: String(raw.dupeOf ?? ''),
     notes: {
       top: pickPopulatedArray(raw.notes?.top ?? []),
       middle: pickPopulatedArray(raw.notes?.middle ?? []),
@@ -241,6 +242,7 @@ const WRITABLE_PRODUCT_KEYS = [
   'brand',
   'genres',
   'description',
+  'dupeOf',
   'notes',
   'faqs',
   'gender',

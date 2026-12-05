@@ -6,6 +6,7 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { ApiError } from '../../utils/ApiError';
 import { sendOrderConfirmationEmail } from '../email/orderConfirmation.service';
 import { resendOrderConfirmationEmail } from '../email/orderConfirmation.service';
+import { sendAdminNewOrderEmail } from '../email/adminNewOrder.service';
 import { dispatchOrderStatusEmail } from '../email/orderStatus.service';
 
 export const listOrders = asyncHandler(async (req: Request, res: Response) => {
@@ -68,6 +69,22 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
    * with no recipient email, and orders whose email was already sent.
    */
   void sendOrderConfirmationEmail(data.id).catch(() => {
+    // Already logged inside the helper — nothing to do here.
+  });
+
+  /**
+   * Notify the STORE that a new order has come in.
+   *
+   * The customer gets a confirmation; the shop owner got nothing, so a
+   * new order only surfaced when the owner happened to open the
+   * dashboard. This is the shop's alarm bell.
+   *
+   * Same rules as the confirmation: it runs AFTER the order is
+   * committed, and it is FIRE-AND-FORGET. A provider outage can never
+   * turn a successful order into a 500, and the helper swallows its own
+   * errors.
+   */
+  void sendAdminNewOrderEmail(data.id).catch(() => {
     // Already logged inside the helper — nothing to do here.
   });
 

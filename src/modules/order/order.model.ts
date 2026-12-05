@@ -12,8 +12,10 @@ import type {
   IPaymentDetails,
   IPaymentSnapshot,
   IShippingAddressSnapshot,
+  IShippingSnapshot,
   OrderDoc,
 } from './order.interface';
+import type { IDeliveryPartnerSnapshot } from '../deliveryPartner/deliveryPartner.interface';
 
 /**
  * Immutable snapshot of the ATOMIZER (bottle) chosen for a line.
@@ -142,6 +144,47 @@ const ShippingAddressSchema = new Schema<IShippingAddressSnapshot>(
 );
 
 /**
+ * Immutable snapshot of the SHIPPING OPTION the customer chose.
+ *
+ * A snapshot, not a reference, for the same reason `productSnapshot` and
+ * `atomizer` are: an admin renaming or re-pricing a shipping option
+ * later must not rewrite the terms of an order that has already been
+ * placed. `price` here is the charge that was ACTUALLY applied.
+ *
+ * Optional on the schema so an order placed BEFORE shipping options
+ * became admin-managed still validates.
+ */
+const ShippingSnapshotSchema = new Schema<IShippingSnapshot>(
+  {
+    id: { type: String, required: true, trim: true },
+    name: { type: String, required: true, trim: true },
+    description: { type: String, default: '', trim: true },
+    /** The charge that was applied, in ৳. */
+    price: { type: Number, required: true, min: 0 },
+  },
+  { _id: false }
+);
+
+/**
+ * Immutable snapshot of the DELIVERY PARTNER — the courier that carries
+ * this parcel.
+ *
+ * Frozen for the same reason as `shippingSnapshot`: the order must
+ * record who actually carried it, even if the static partner list in
+ * the code changes later. Optional on the schema so an order placed
+ * BEFORE delivery partners existed still validates.
+ */
+const DeliveryPartnerSnapshotSchema = new Schema<IDeliveryPartnerSnapshot>(
+  {
+    id: { type: String, required: true, trim: true },
+    name: { type: String, required: true, trim: true },
+    tagline: { type: String, default: '', trim: true },
+    isRecommended: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
+/**
  * Immutable snapshot of the details a GUEST entered at checkout.
  *
  * This is deliberately a snapshot rather than a live read of the guest
@@ -203,6 +246,18 @@ const PaymentSnapshotSchema = new Schema<IPaymentSnapshot>(
     accountNumber: { type: String, default: '', trim: true },
     accountName: { type: String, default: '', trim: true },
     instructions: { type: [String], default: [] },
+    /**
+     * TRUE when the WHOLE amount is due up front — the "Pay Full Amount"
+     * option. It is what separates a 0% "pay in full" option from "no
+     * advance at all", which read identically otherwise.
+     */
+    payFullAmount: { type: Boolean, default: false },
+    /** Which advance option the customer chose. Null on legacy orders. */
+    advanceOptionId: { type: String, default: null },
+    /** The option's label at order time. */
+    advanceOptionName: { type: String, default: '', trim: true },
+    /** The option's description at order time. */
+    advanceOptionDescription: { type: String, default: '', trim: true },
   },
   { _id: false }
 );
@@ -268,6 +323,25 @@ const OrderSchema = new Schema<OrderDoc>(
       type: String,
       enum: ['inside-ctg', 'outside-ctg'],
       default: 'outside-ctg',
+    },
+    /**
+     * The shipping option this order was priced on, frozen at creation.
+     *
+     * Present on every order placed since shipping options became
+     * admin-managed. Absent on older orders, which keep the legacy
+     * `shippingZone` + `shippingCharge` pair — so a historical invoice
+     * still renders, it just shows the zone name instead of an option
+     * name.
+     */
+    shippingSnapshot: { type: ShippingSnapshotSchema, default: undefined },
+    /**
+     * The courier this order goes out with, frozen at creation.
+     * Optional — orders placed before delivery partners existed have
+     * no snapshot and read as "not specified".
+     */
+    deliveryPartnerSnapshot: {
+      type: DeliveryPartnerSnapshotSchema,
+      default: undefined,
     },
     total: { type: Number, required: true, min: 0 },
     /** Running sum of all `OrderPayment` records. Updated by the
@@ -387,6 +461,29 @@ const OrderSchema = new Schema<OrderDoc>(
      * confirmation is still outstanding.
      */
     confirmationEmailError: { type: String, default: null },
+
+    /**
+     * When the new-order notification to the STORE was sent.
+     *
+     * The customer gets a confirmation; the shop owner gets an "a new
+     * order has come in" alert. This is the claim for that alert.
+     *
+     * `sentAt` is an ATOMIC CLAIM, exactly like `confirmationEmailSentAt`:
+     * it is taken BEFORE the email goes out, so a retried request or a
+     * concurrent trigger cannot deliver twice. It is RELEASED again if the
+     * provider rejects the message, so a transient outage never
+     * permanently marks an order as "notified" and never blocks a retry.
+     */
+    adminNotificationSentAt: { type: Date, default: null },
+
+    /**
+     * Why the new-order notification to the store was not delivered.
+     *
+     * Set when a send fails, and cleared when one succeeds. The admin
+     * panel can surface it, and a later retry can start from a clean
+     * slate.
+     */
+    adminNotificationError: { type: String, default: null },
 
     /**
      * The per-status email delivery state.

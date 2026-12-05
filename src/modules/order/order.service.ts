@@ -16,6 +16,13 @@ import { Atomizer } from '../atomizer/atomizer.model';
 import { findCompatibleAtomizerSize } from '../atomizer/atomizerCompatibility';
 import type { IAtomizerSize } from '../atomizer/atomizer.interface';
 import { Settings } from '../settings/settings.model';
+import { ShippingOption } from '../shippingOption/shippingOption.model';
+import { ensureDefaultShippingOptions } from '../shippingOption/shippingOption.service';
+import { AdvanceOption } from '../advanceOption/advanceOption.model';
+import { getFirstActiveAdvanceOption } from '../advanceOption/advanceOption.service';
+import type { PublicAdvanceOption } from '../advanceOption/advanceOption.interface';
+import { resolveDeliveryPartner } from '../deliveryPartner/deliveryPartner.service';
+import type { IDeliveryPartnerSnapshot } from '../deliveryPartner/deliveryPartner.interface';
 import { User } from '../user/user.model';
 import { PaymentMethod } from '../paymentMethod/paymentMethod.model';
 import {
@@ -36,6 +43,7 @@ import {
   type IOrder,
   type IGuestInfo,
   type IPaymentSnapshot,
+  type IShippingSnapshot,
   type OrderDoc,
   type OrderStatus,
   type PaymentStatus,
@@ -207,6 +215,17 @@ export async function toPublicOrder(doc: OrderDoc | null): Promise<PublicOrder> 
     couponCode: doc.couponCode ?? null,
     shippingCharge: doc.shippingCharge,
     shippingZone: doc.shippingZone ?? 'outside-ctg',
+    /**
+     * The frozen shipping option. Absent on orders placed before
+     * shipping options became admin-managed — those read the legacy
+     * `shippingZone` instead.
+     */
+    shippingSnapshot: doc.shippingSnapshot ?? null,
+    /**
+     * The courier that carries this parcel. Absent on orders placed
+     * before delivery partners existed — those read as "not specified".
+     */
+    deliveryPartnerSnapshot: doc.deliveryPartnerSnapshot ?? null,
     total: doc.total,
     paidAmount: doc.paidAmount ?? 0,
     paymentMethod: paymentMethod ?? null,
@@ -238,6 +257,21 @@ export async function toPublicOrder(doc: OrderDoc | null): Promise<PublicOrder> 
           accountNumber: doc.paymentSnapshot.accountNumber ?? '',
           accountName: doc.paymentSnapshot.accountName ?? '',
           instructions: doc.paymentSnapshot.instructions ?? [],
+          /**
+           * The advance-option fields are PROJECTED HERE, field by field,
+           * like everything else in this object.
+           *
+           * A field that is stored but not projected is dropped from
+           * EVERY response — the order list, the order detail, and the
+           * public track response — so the storefront would render "0%"
+           * for a "Pay Full Amount" order. If a new snapshot field is
+           * added, it must be added here too.
+           */
+          payFullAmount: doc.paymentSnapshot.payFullAmount === true,
+          advanceOptionId: doc.paymentSnapshot.advanceOptionId ?? null,
+          advanceOptionName: doc.paymentSnapshot.advanceOptionName ?? '',
+          advanceOptionDescription:
+            doc.paymentSnapshot.advanceOptionDescription ?? '',
         }
       : null,
     /**
@@ -254,6 +288,13 @@ export async function toPublicOrder(doc: OrderDoc | null): Promise<PublicOrder> 
      */
     confirmationEmailSentAt: doc.confirmationEmailSentAt ?? null,
     confirmationEmailError: doc.confirmationEmailError ?? null,
+    /**
+     * New-order-notification delivery state — the alert the STORE gets
+     * when a customer places an order. Admin-only, so the dashboard can
+     * show that the shop's own alert is still outstanding.
+     */
+    adminNotificationSentAt: doc.adminNotificationSentAt ?? null,
+    adminNotificationError: doc.adminNotificationError ?? null,
     /**
      * The per-status email delivery state — admin-only, for the order
      * detail dialog. The storefront never shows this.
@@ -403,7 +444,35 @@ export interface CalculateInput {
     atomizer?: string;
   }[];
   combos?: { combo: string; quantity: number }[];
-  shippingZone: ShippingZoneId;
+  /**
+   * The id of the shipping option the customer chose.
+   *
+   * ONLY AN ID — never a price. The charge comes from the database.
+   *
+   * Optional so a legacy caller that only sends `shippingZone` still
+   * works: the zone is then mapped to the equivalent option.
+   */
+  shippingOptionId?: string;
+  /**
+   * The legacy delivery zone.
+   *
+   * KEPT so existing orders, the admin's manual order form and the
+   * storefront's older payloads keep working. When no `shippingOptionId`
+   * is given, the zone selects the matching option.
+   */
+  shippingZone?: ShippingZoneId;
+  /**
+   * The id of the delivery partner (courier) the customer chose.
+   *
+   * ONLY AN ID — never a name. The name is resolved from the static
+   * partner list in the code, so a tampered request cannot make the
+   * order claim it went by a courier the store does not use.
+   *
+   * Optional so an admin entering an order by hand, or an older
+   * storefront payload, still works: the recommended partner is then
+   * recorded.
+   */
+  deliveryPartnerId?: string;
   couponCode?: string;
 }
 
@@ -413,6 +482,20 @@ export interface CalculateOutput {
   shippingCharge: number;
   total: number;
   freeShippingApplied: boolean;
+  /**
+   * The shipping option this order was priced on. Carried out of the
+   * calculator so the order-creation path can FREEZE it onto the order
+   * as a snapshot — an admin re-pricing the option later must not
+   * rewrite an existing order.
+   */
+  shippingOption: IShippingSnapshot;
+  /**
+   * The courier this order goes out with, resolved from the static
+   * partner list. Carried out of the calculator so the order-creation
+   * path can FREEZE it onto the order as a snapshot — a later change
+   * to the list in the code must not rewrite an existing order.
+   */
+  deliveryPartner: IDeliveryPartnerSnapshot;
   items: (PublicOrderItem & { availableMl: number; inStock: boolean })[];
   combos: (PublicOrderCombo & { inStock: boolean })[];
   coupon?: {
@@ -425,12 +508,148 @@ export interface CalculateOutput {
   };
 }
 
+/**
+ * Resolves the shipping option for an order, and the charge that goes
+ * with it.
+ *
+ * WHY THE PRICE COMES FROM HERE
+ *
+ * The client sends an option ID and nothing else. The price is read
+ * from the `ShippingOption` document, so a tampered request cannot
+ * invent a cheaper delivery. There is deliberately no price field in
+ * the request schema for a client to fill in.
+ *
+ * WHY THE LEGACY ZONE STILL WORKS
+ *
+ * The store shipped with two hardcoded zones and the admin's manual
+ * order form, the storefront's older payloads and a pile of existing
+ * tests all speak `shippingZone`. Rather than break them, a zone is
+ * mapped to the equivalent managed option. Once the storefront sends
+ * `shippingOptionId`, the zone is only a fallback.
+ *
+ * WHY AN INACTIVE OPTION IS REJECTED
+ *
+ * Deactivating an option must take effect immediately, including for a
+ * customer who had it selected in a stale page. Rejecting is the honest
+ * behaviour: the checkout shows an error and the customer picks again.
+ */
+async function resolveShippingOption(
+  shippingOptionId?: string,
+  shippingZone?: ShippingZoneId
+): Promise<IShippingSnapshot> {
+  await ensureDefaultShippingOptions();
+
+  if (shippingOptionId) {
+    /* The internal seed marker is not a delivery option, so it must not
+     * be resolvable by id — it is filtered out here, exactly as it is
+     * from every listing. */
+    const option = await ShippingOption.findOne({
+      _id: shippingOptionId,
+      isSeedMarker: { $ne: true },
+    });
+    if (!option) {
+      throw ApiError.badRequest('Choose a delivery option');
+    }
+    if (!option.isActive) {
+      throw ApiError.badRequest('This delivery option is no longer available');
+    }
+    return {
+      id: String(option._id),
+      name: option.name,
+      description: option.description ?? '',
+      price: option.price,
+    };
+  }
+
+  /**
+   * The legacy path: pick the managed option whose name matches the
+   * zone. The two seeded defaults carry exactly the old labels, so this
+   * resolves for a stock install.
+   *
+   * If the admin has renamed them, fall back to matching the price, and
+   * finally to the first active option — so the store can still take an
+   * order rather than failing outright.
+   */
+  const legacyName =
+    shippingZone === 'inside-ctg' ? 'Inside Chattogram' : 'Outside Chattogram';
+
+  const byName = await ShippingOption.findOne({
+    name: new RegExp(`^${escapeRegExp(legacyName)}$`, 'i'),
+    isActive: true,
+  });
+  if (byName) {
+    return {
+      id: String(byName._id),
+      name: byName.name,
+      description: byName.description ?? '',
+      price: byName.price,
+    };
+  }
+
+  const anyActive = await ShippingOption.findOne({ isActive: true }).sort({
+    displayOrder: 1,
+    name: 1,
+  });
+  if (!anyActive) {
+    throw ApiError.badRequest(
+      'No delivery option is available. Please contact us.'
+    );
+  }
+  return {
+    id: String(anyActive._id),
+    name: anyActive.name,
+    description: anyActive.description ?? '',
+    price: anyActive.price,
+  };
+}
+
+/** Escapes a string for safe use inside a RegExp. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export async function calculateOrder(input: CalculateInput): Promise<CalculateOutput> {
   const settings = await Settings.findById('global').lean().exec();
-  const inside = settings?.insideCtgCharge ?? 60;
-  const outside = settings?.outsideCtgCharge ?? 120;
   const freeThreshold = settings?.freeShippingThreshold ?? 0;
-  const shippingBase = input.shippingZone === 'inside-ctg' ? inside : outside;
+
+  /**
+   * THE SHIPPING CHARGE IS RESOLVED FROM THE DATABASE.
+   *
+   * The client sends the id of the shipping option it wants; the price
+   * that is charged comes from the `ShippingOption` document. A tampered
+   * request cannot change what the customer is charged, because there is
+   * no price field for it to tamper with.
+   *
+   * `activeOnly` is the "customers cannot select an inactive option"
+   * rule: a deactivated option is rejected outright rather than quietly
+   * priced.
+   */
+  /**
+   * BOTH identifiers go in.
+   *
+   * `shippingOptionId` is the modern one and wins when present. The
+   * legacy `shippingZone` is the FALLBACK — it has to be passed through
+   * here, otherwise a caller that only sends a zone would silently get
+   * the FIRST active option's price instead of the one they asked for.
+   */
+  const shippingOption = await resolveShippingOption(
+    input.shippingOptionId,
+    input.shippingZone
+  );
+  const shippingBase = shippingOption.price;
+
+  /**
+   * THE COURIER THIS ORDER GOES OUT WITH.
+   *
+   * Resolved here — at the same place the shipping option is resolved —
+   * so the preview and the created order can never disagree about
+   * which partner the customer picked.
+   *
+   * The partner NEVER affects the price. It is WHO carries the parcel,
+   * not WHAT it costs; the charge comes from the shipping option
+   * above. Choosing Pathao over CarryBee does not change the total.
+   */
+  const deliveryPartner = resolveDeliveryPartner(input.deliveryPartnerId);
 
   /* ----- Resolve items ----- */
   const productIds = input.items.map((i) => i.product);
@@ -709,6 +928,8 @@ export async function calculateOrder(input: CalculateInput): Promise<CalculateOu
     shippingCharge,
     total,
     freeShippingApplied,
+    shippingOption,
+    deliveryPartner,
     items: resolvedItems,
     combos: resolvedCombos,
     coupon,
@@ -805,6 +1026,13 @@ export function getPaymentTerms(order: {
  * It applies to EVERY payment method — bKash, Nagad, Rocket, bank
  * transfer and Cash on Delivery alike. It used to be configured per
  * payment method, which meant repeating the same rule on every row.
+ *
+ * IT IS NOW THE FALLBACK, NOT THE RULE.
+ *
+ * The admin configures several advance OPTIONS on
+ * `/admin/advance-options`, and the customer picks one at checkout.
+ * This Settings pair is only consulted when the admin has configured NO
+ * option at all — see `resolveAdvanceRule`.
  */
 export interface AdvanceConfig {
   required: boolean;
@@ -812,7 +1040,31 @@ export interface AdvanceConfig {
 }
 
 /**
- * Read the global advance rule from the Settings singleton.
+ * The advance rule an order is priced by, resolved on the server.
+ *
+ * `payFullAmount` is the field that makes a 0% option expressible.
+ *
+ * WITHOUT IT, 0% IS AMBIGUOUS
+ *
+ * In the legacy model, `required: false` meant "nothing up front,
+ * everything on delivery". In the new model, an option with
+ * `percent: 0` means "pay the WHOLE amount up front" — the opposite.
+ * Mapping it onto the old flag would quote ৳0 up front for an option
+ * labelled "Pay Full Amount", and the customer would be told to send
+ * nothing and then charged the full amount on delivery.
+ *
+ * So `payFullAmount: true` is the ONLY way to tell the two apart, and
+ * it is frozen into the snapshot.
+ */
+export interface AdvanceRule extends AdvanceConfig {
+  /** TRUE when the WHOLE amount is due up front (a 0% "pay in full" option). */
+  payFullAmount: boolean;
+  /** The option the customer chose. Null for a legacy/override order. */
+  option: PublicAdvanceOption | null;
+}
+
+/**
+ * Read the legacy store-wide advance rule from the Settings singleton.
  *
  * A settings document written before these fields existed reads as
  * "no advance required", which is exactly how the shop behaved before
@@ -833,15 +1085,178 @@ export async function getGlobalAdvanceConfig(): Promise<AdvanceConfig> {
 }
 
 /**
+ * Resolve the advance rule for an order.
+ *
+ * THE RESOLUTION ORDER
+ *
+ *   1. The `advanceOptionId` the customer sent → resolved from the
+ *      collection. An unknown id → 400. An inactive id → 400.
+ *
+ *   2. The per-order override (the admin's explicit decision for THIS
+ *      order). Unchanged.
+ *
+ *   3. The FIRST ACTIVE option — the admin's configured default.
+ *
+ *   4. The legacy Settings rule — used ONLY when the admin has
+ *      configured no option at all.
+ *
+ * WHY STEP 4 EXISTS
+ *
+ * Removing the legacy rule would silently change what customers owe: a
+ * store charging 30% today would quote 0% up front after the deploy.
+ * That is a unilateral change to a contractual payment term, so the
+ * legacy setting stays as the fallback and the store keeps quoting
+ * exactly what it quoted before until the admin configures an option.
+ *
+ * WHY AN ABSENT ID FALLS BACK RATHER THAN 400s
+ *
+ * The admin's Manual Order Form has no advance radio and must still
+ * produce a valid order, and an old cached checkout bundle would
+ * otherwise hard-block.
+ *
+ * WHY AN UNKNOWN ID 400s RATHER THAN FALLING BACK
+ *
+ * Falling back would mean a tampered or stale id silently produces a
+ * DIFFERENT advance than the customer was shown. A loud 400 is the
+ * honest answer — the same reasoning as `resolveShippingOption`.
+ *
+ * IT NEVER SEEDS
+ *
+ * `ensureDefaultAdvanceOptions()` runs only on the public endpoint. If
+ * the resolver seeded, the legacy fallback would become unreachable and
+ * a store with no options would silently gain one — changing what its
+ * customers owe. This is a deliberate divergence from the shipping
+ * module.
+ */
+/**
+ * Look up one advance option by id, for the paths that need the option's
+ * IDENTITY without needing it to be the source of the percentage.
+ *
+ * Returns `null` for an unknown id or the internal seed marker. It does
+ * NOT throw — the caller decides whether a missing option is fatal. The
+ * override branch needs it to be non-fatal, because an override can be
+ * applied to an order whose option was later deleted.
+ */
+async function findAdvanceOption(
+  advanceOptionId: string,
+  activeOnly: boolean
+): Promise<PublicAdvanceOption | null> {
+  const option = await AdvanceOption.findOne({
+    _id: advanceOptionId,
+    isSeedMarker: { $ne: true },
+  }).lean();
+  if (!option) return null;
+  /* A DEACTIVATED option is still the order's own option — the admin's
+   * edit must not 400 because the store deactivated the option after the
+   * customer chose it. */
+  if (activeOnly && !option.isActive) return null;
+
+  return {
+    id: String(option._id),
+    name: option.name,
+    percent: Number(option.percent) || 0,
+    description: option.description ?? '',
+    displayOrder: option.displayOrder ?? 0,
+  };
+}
+
+async function resolveAdvanceRule(
+  advanceOptionId?: string,
+  override?: AdvanceConfig,
+  activeOnly = true
+): Promise<AdvanceRule> {
+  /**
+   * Step 2 — the admin's per-order override wins over everything.
+   *
+   * BUT THE OPTION'S IDENTITY IS STILL RESOLVED.
+   *
+   * The override changes the PERCENTAGE for this one order; it does not
+   * erase which option the customer chose. If the override branch returned
+   * `option: null`, the rebuilt snapshot would store a null
+   * `advanceOptionId` — and clearing the override later would fall back to
+   * whatever option happens to sort first NOW, silently re-pricing an
+   * order the customer had already agreed to different terms for.
+   *
+   * So the option is looked up either way, and only its percentage is
+   * overridden. `payFullAmount` follows the OVERRIDE (the admin said 30%,
+   * so it is a 30% advance — not a full payment), while the name and
+   * description stay the ones the customer read at checkout.
+   */
+  const overrideApplies = override !== undefined && override !== null;
+
+  if (overrideApplies) {
+    const chosen = advanceOptionId
+      ? await findAdvanceOption(advanceOptionId, activeOnly)
+      : null;
+
+    return {
+      required: override!.required === true,
+      percent: override!.percent,
+      payFullAmount: false,
+      option: chosen,
+    };
+  }
+
+  if (advanceOptionId) {
+    /* The internal seed marker is not an advance option, so it must not
+     * be resolvable by id — it is filtered out here, exactly as it is
+     * from every listing. */
+    const option = await AdvanceOption.findOne({
+      _id: advanceOptionId,
+      isSeedMarker: { $ne: true },
+    }).lean();
+    if (!option) {
+      throw ApiError.badRequest('Choose an advance option');
+    }
+    if (activeOnly && !option.isActive) {
+      throw ApiError.badRequest('This advance option is no longer available');
+    }
+    return {
+      required: true,
+      percent: Math.max(0, Math.min(Number(option.percent) || 0, 100)),
+      payFullAmount: Number(option.percent) === 0,
+      option: {
+        id: String(option._id),
+        name: option.name,
+        percent: Number(option.percent) || 0,
+        description: option.description ?? '',
+        displayOrder: option.displayOrder ?? 0,
+      },
+    };
+  }
+
+
+  /* Step 3 — the admin's configured default. */
+  const first = await getFirstActiveAdvanceOption();
+  if (first) {
+    return {
+      required: true,
+      percent: first.percent,
+      payFullAmount: first.percent === 0,
+      option: first,
+    };
+  }
+
+  /* Step 4 — the legacy Settings rule. */
+  const legacy = await getGlobalAdvanceConfig();
+  return {
+    required: legacy.required,
+    percent: legacy.percent,
+    payFullAmount: false,
+    option: null,
+  };
+}
+
+/**
  * Build the immutable payment snapshot for a new order.
  *
  * The backend is AUTHORITATIVE: the percentage comes from the stored
- * configuration — the global Settings rule, or a per-order override the
- * admin applied to this specific order — never from the request body.
- * The storefront sends only a `paymentMethod` id; `createOrderSchema`
- * is `.strict()`, so a client-supplied `advanceAmount` /
- * `advancePaymentPercent` is rejected as an unknown key before it ever
- * reaches this function.
+ * configuration — the advance option the customer chose, or a per-order
+ * override the admin applied to this specific order — never from the
+ * request body. The storefront sends only an `advanceOption` id;
+ * `createOrderSchema` is `.strict()`, so a client-supplied
+ * `advanceAmount` / `advancePaymentPercent` is rejected as an unknown
+ * key before it ever reaches this function.
  *
  * An order with NO payment method has no snapshot at all: there is no
  * method to pay with, so there are no payment terms to record.
@@ -849,7 +1264,14 @@ export async function getGlobalAdvanceConfig(): Promise<AdvanceConfig> {
 async function buildPaymentSnapshot(
   paymentMethodId: string | undefined,
   total: number,
-  advanceOverride?: AdvanceConfig
+  advanceOverride?: AdvanceConfig,
+  advanceOptionId?: string,
+  /**
+   * FALSE only on the admin's order-edit rebuild path: a DEACTIVATED
+   * option must not 400 the admin's payment-method edit — the order
+   * keeps the terms it was created with.
+   */
+  optionActiveOnly = true
 ): Promise<IPaymentSnapshot | undefined> {
   if (!paymentMethodId) return undefined;
 
@@ -859,36 +1281,45 @@ async function buildPaymentSnapshot(
     .exec();
   if (!method) return undefined;
 
-  /**
-   * The override wins over the global rule: it is the admin's explicit
-   * decision for THIS order. Without one, the global rule applies.
-   */
-  const global = advanceOverride ?? (await getGlobalAdvanceConfig());
+  const rule = await resolveAdvanceRule(
+    advanceOptionId,
+    advanceOverride,
+    optionActiveOnly
+  );
 
   /**
    * A DISABLED advance must never influence any calculation, so the
    * percentage is forced to 0 and the amount to 0 regardless of what the
    * configuration happens to contain.
    */
-  const advanceRequired = global.required === true;
+  const advanceRequired = rule.required === true;
   const advancePercent = advanceRequired
-    ? Math.max(0, Math.min(Number(global.percent) || 0, 100))
+    ? Math.max(0, Math.min(Number(rule.percent) || 0, 100))
     : 0;
+
+  /**
+   * The "pay the whole amount up front" option. Its percentage is 0 —
+   * which would otherwise read as "no advance" — so the amount is the
+   * TOTAL and nothing is left for delivery.
+   */
+  const payFullAmount = advanceRequired && rule.payFullAmount === true;
 
   /**
    * BDT rounding: the shop prices in whole taka, so the advance is
    * rounded to the nearest whole taka. `Math.round` (not `floor`) means
    * a 30% advance on ৳1,667 is ৳500 rather than ৳499.
    */
-  const advanceAmount = advanceRequired
-    ? Math.min(total, Math.round((total * advancePercent) / 100))
-    : 0;
+  const advanceAmount = payFullAmount
+    ? total
+    : advanceRequired
+      ? Math.min(total, Math.round((total * advancePercent) / 100))
+      : 0;
   const remainingOnDelivery = Math.max(0, total - advanceAmount);
 
   return {
     methodName: method.name ?? '',
     methodType: method.type ?? '',
-    advanceRequired,
+    advanceRequired: advanceAmount > 0,
     advancePercent,
     advanceAmount,
     remainingOnDelivery,
@@ -896,6 +1327,10 @@ async function buildPaymentSnapshot(
     accountNumber: method.accountNumber ?? '',
     accountName: method.accountName ?? '',
     instructions: (method.instructions as string[]) ?? [],
+    payFullAmount,
+    advanceOptionId: rule.option?.id ?? null,
+    advanceOptionName: rule.option?.name ?? '',
+    advanceOptionDescription: rule.option?.description ?? '',
   };
 }
 
@@ -922,6 +1357,34 @@ export async function createOrder(
      * zone is derived from the district instead.
      */
     shippingZone?: ShippingZoneId;
+    /**
+     * The id of the chosen shipping option.
+     *
+     * When present it is AUTHORITATIVE — the order is charged the price
+     * stored on that option. Only an id travels with the request; the
+     * price is read from the database.
+     */
+    shippingOptionId?: string;
+    /**
+     * The id of the delivery partner (courier) the customer chose.
+     *
+     * When present it is AUTHORITATIVE — the order records that courier.
+     * Only an id travels with the request; the name is resolved from the
+     * static partner list in the code.
+     */
+    deliveryPartnerId?: string;
+    /**
+     * The id of the advance option the customer chose.
+     *
+     * When present it is AUTHORITATIVE — the order records the option's
+     * percentage and description. Only an id travels with the request;
+     * the percentage is read from the database.
+     *
+     * When ABSENT, the server resolves the admin's default (the first
+     * active option), or the legacy Settings rule when no option is
+     * configured.
+     */
+    advanceOptionId?: string;
     paymentMethod?: string;
     couponCode?: string;
     notes?: string;
@@ -982,31 +1445,29 @@ export async function createOrder(
 
   /* (1) Re-validate with calculate() to lock in prices */
   const settings = await Settings.findById('global').lean().exec();
-  const inside = settings?.insideCtgCharge ?? 60;
-  const outside = settings?.outsideCtgCharge ?? 120;
 
   /**
-   * THE DELIVERY ZONE THIS ORDER IS PRICED ON.
+   * THE DELIVERY OPTION THIS ORDER IS PRICED ON.
    *
    * THE CUSTOMER'S CHOICE WINS.
    *
-   * The storefront quotes the order from the delivery-zone radio the
-   * customer ticked ("Inside Chattogram" / "All other districts"), and the
-   * order-preview endpoint prices it from that same zone. The checkout
-   * sends that choice as `shippingZone`, so the order is charged EXACTLY
-   * what the customer was shown.
+   * The storefront quotes the order from the delivery radio the customer
+   * ticked, and the order-preview endpoint prices it from that same
+   * choice. The checkout sends it as `shippingOptionId`, so the order is
+   * charged EXACTLY what the customer was shown — and the price comes
+   * from the database, never from the request.
    *
    * Previously the zone was always RE-DERIVED from the district string in
    * the address. That was wrong, because the checkout has TWO independent
-   * controls: a zone radio and a city dropdown. A customer who ticked
+   * controls: a delivery radio and a city dropdown. A customer who ticked
    * "Inside Chattogram" but whose city is Dhaka was quoted ৳60 delivery
    * and charged ৳120 — and because the advance is a share of the total,
    * they were told to send a different advance than the order recorded,
    * which then failed manual payment verification as an under-paid order.
    *
    * The district heuristic below is now only a FALLBACK, for orders that
-   * carry no explicit zone: an admin entering an order by hand has no
-   * zone radio, and the address is the best signal available there.
+   * carry no explicit option: an admin entering an order by hand has no
+   * delivery radio, and the address is the best signal available there.
    */
   const shippingZone: ShippingZoneId =
     input.shippingZone ??
@@ -1018,7 +1479,9 @@ export async function createOrder(
   const calc = await calculateOrder({
     items: input.items,
     combos: input.combos,
+    shippingOptionId: input.shippingOptionId,
     shippingZone,
+    deliveryPartnerId: input.deliveryPartnerId,
     couponCode: input.couponCode,
   });
 
@@ -1169,7 +1632,9 @@ export async function createOrder(
      */
     const paymentSnapshot = await buildPaymentSnapshot(
       input.paymentMethod,
-      calc.total
+      calc.total,
+      undefined,
+      input.advanceOptionId
     );
 
     const created = await Order.create({
@@ -1233,6 +1698,25 @@ export async function createOrder(
        * zone rates.
        */
       shippingZone,
+      /**
+       * The shipping option, frozen as a snapshot.
+       *
+       * The order keeps the option's NAME, DESCRIPTION and the price
+       * that was actually charged. An admin renaming "Inside Chattogram"
+       * to "Chattogram City" or re-pricing it to ৳80 later does NOT
+       * rewrite this order — the invoice and the order detail read this
+       * snapshot, never the live ShippingOption document.
+       */
+      shippingSnapshot: calc.shippingOption,
+      /**
+       * The courier, frozen as a snapshot.
+       *
+       * The order keeps the partner's NAME and tagline as they were when
+       * the customer placed it. A later change to the static partner list
+       * in the code does NOT rewrite this order — the order detail and
+       * the invoice read this snapshot.
+       */
+      deliveryPartnerSnapshot: calc.deliveryPartner,
       total: calc.total,
       paidAmount: 0,
       paymentMethod: input.paymentMethod ?? null,
@@ -1519,17 +2003,16 @@ export async function cancelOrder(
 }
 
 /**
- * Resolve the advance rule that applies to an order RIGHT NOW.
+ * The override as an `AdvanceConfig`, or `undefined` when there is none.
  *
- * The per-order override wins over the store-wide rule — it is the
- * admin's explicit decision for THIS order. An override of `0` means
- * "no advance for this order"; `null` means "follow the global rule".
+ * `undefined` is meaningful: it means "no override — resolve from the
+ * advance options", which is different from an override of `0` ("no
+ * advance for this order").
  */
-function resolveAdvanceConfig(
-  override: number | null | undefined,
-  global: AdvanceConfig
-): AdvanceConfig {
-  if (override === null || override === undefined) return global;
+function overrideToConfig(
+  override: number | null | undefined
+): AdvanceConfig | undefined {
+  if (override === null || override === undefined) return undefined;
   return { required: override > 0, percent: override };
 }
 
@@ -1598,11 +2081,36 @@ export async function updateOrderDetails(
   /* The payment terms only need rebuilding when something that feeds
    * them actually changed. */
   if (methodChanged || overrideChanged) {
-    const global = await getGlobalAdvanceConfig();
+    /**
+     * THE ORDER'S OWN CHOSEN OPTION — not the current first-active one.
+     *
+     * Re-resolving from the collection would let an unrelated admin
+     * change rewrite what this customer owes: if a new option is added
+     * at the top of the list and the admin then edits this order's
+     * payment method, the rebuild would silently re-price the order at
+     * the new option's percentage.
+     *
+     * The order's own option is used instead, and it is resolved
+     * WITHOUT the active check — a DEACTIVATED option must not 400 the
+     * admin's payment-method edit. The order keeps the terms it was
+     * created with. Only a DELETED option falls back to the normal
+     * resolution.
+     */
+    const ownOptionId = existing.paymentSnapshot?.advanceOptionId ?? undefined;
+    const ownOption = ownOptionId
+      ? await AdvanceOption.findOne({
+          _id: ownOptionId,
+          isSeedMarker: { $ne: true },
+        }).lean()
+      : null;
+
     const snapshot = await buildPaymentSnapshot(
       nextMethodId,
       existing.total,
-      resolveAdvanceConfig(nextOverride, global)
+      overrideToConfig(nextOverride),
+      ownOption ? String(ownOption._id) : undefined,
+      /* A DEACTIVATED option must not 400 the admin's edit. */
+      false
     );
     set.paymentSnapshot = snapshot ?? null;
   }

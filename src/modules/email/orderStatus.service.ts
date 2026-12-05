@@ -149,6 +149,14 @@ export function buildOrderStatusEmailPayload(
     quantity: item.quantity ?? 1,
     unitPrice: item.unitPrice ?? 0,
     totalPrice: item.totalPrice ?? 0,
+    /** The bottle the line ships in, from the order's snapshot. */
+    atomizer: item.atomizer
+      ? {
+          name: item.atomizer.name,
+          size: item.atomizer.size ?? '',
+          additionalPrice: item.atomizer.additionalPrice ?? 0,
+        }
+      : null,
   }));
 
   const comboLines = (order.combos ?? []).map((combo) => ({

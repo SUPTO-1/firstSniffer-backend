@@ -183,6 +183,22 @@ function drawInvoice(
     doc.text(String(order.customer.email), margin, nextY);
     nextY = doc.y + 2;
   }
+  /**
+   * THE COURIER carrying this parcel.
+   *
+   * Read from the SNAPSHOT, so the invoice names the partner the order
+   * actually went out with — even if the static partner list in the code
+   * has changed since. Omitted on orders placed before delivery
+   * partners existed.
+   */
+  if (order.deliveryPartnerSnapshot?.name) {
+    doc
+      .font('Helvetica')
+      .fontSize(9)
+      .fillColor('#444444')
+      .text(`Delivery partner: ${order.deliveryPartnerSnapshot.name}`, margin, nextY);
+    nextY = doc.y + 2;
+  }
 
   /* ----- Items table ----- */
   const tableTop = Math.max(nextY + 20, billY + 100);
@@ -228,6 +244,38 @@ function drawInvoice(
       BDT.format(item.totalPrice),
     ]);
     rowY += 22;
+
+    /**
+     * THE BOTTLE (ATOMIZER) THIS LINE SHIPS IN.
+     *
+     * Printed as an indented sub-line under the product name, so it is
+     * unambiguously associated with that product: the name and size of
+     * the bottle, and the per-bottle add-on that was charged.
+     *
+     * The values come from the ORDER SNAPSHOT, not from the live
+     * atomizer document — so an admin renaming or re-pricing a bottle
+     * later cannot rewrite an invoice that was already issued.
+     *
+     * Orders placed before bottles were required have no snapshot, so
+     * the sub-line is simply omitted for them.
+     */
+    const atomizer = item.atomizer;
+    if (atomizer) {
+      const atomizerSize = atomizer.size ? ` · ${atomizer.size}` : '';
+      doc
+        .font('Helvetica')
+        .fontSize(8)
+        .fillColor('#666666')
+        .text(
+          `Bottle: ${atomizer.name}${atomizerSize} (+${BDT.format(
+            atomizer.additionalPrice
+          )})`,
+          margin + 8,
+          rowY,
+          { width: contentWidth * 0.5 - 8, lineBreak: false, ellipsis: true }
+        );
+      rowY += 14;
+    }
   }
 
   for (const combo of order.combos) {
@@ -286,7 +334,15 @@ function drawInvoice(
     );
   }
   if (order.shippingCharge > 0) {
-    drawTotalLine('Shipping', BDT.format(order.shippingCharge));
+    /**
+     * The delivery option NAME comes from the snapshot, so the invoice
+     * names the option the customer actually chose — even if the admin
+     * has since renamed it or re-priced it.
+     */
+    const shippingLabel = order.shippingSnapshot?.name
+      ? `Shipping (${order.shippingSnapshot.name})`
+      : 'Shipping';
+    drawTotalLine(shippingLabel, BDT.format(order.shippingCharge));
   }
 
   // Divider before total

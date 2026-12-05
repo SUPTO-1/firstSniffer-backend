@@ -3,6 +3,7 @@ import type { QueryConfig } from '../../utils/queryBuilder';
 import type { PublicUser } from '../user/user.interface';
 import type { PublicPaymentMethod } from '../paymentMethod/paymentMethod.interface';
 import type { ProductSize, ShippingZoneId } from '../_shared/validation';
+import type { IDeliveryPartnerSnapshot } from '../deliveryPartner/deliveryPartner.interface';
 
 export type OrderStatus =
   | 'pending'
@@ -55,6 +56,26 @@ export interface IAtomizerSnapshot {
   size: string;
   /** The per-bottle add-on that was CHARGED, in ৳. */
   additionalPrice: number;
+}
+
+/**
+ * Immutable snapshot of the shipping option the customer chose.
+ *
+ * Stored as a snapshot, not a reference, for the same reason
+ * `productSnapshot` and `atomizer` are: an admin renaming or re-pricing
+ * a shipping option later must NOT rewrite the terms of an order that
+ * has already been placed. The invoice and the order detail read this,
+ * never the live ShippingOption document.
+ *
+ * Absent on orders placed BEFORE shipping options became admin-managed —
+ * those orders keep the old `shippingZone` + `shippingCharge` pair.
+ */
+export interface IShippingSnapshot {
+  id: string;
+  name: string;
+  description: string;
+  /** The charge that was actually applied, in ৳. */
+  price: number;
 }
 
 export interface IOrderItem {
@@ -176,6 +197,31 @@ export interface IPaymentSnapshot {
   accountName?: string;
   /** The admin-authored instructions shown to the customer. */
   instructions?: string[];
+  /**
+   * TRUE when the WHOLE amount is due up front — the "Pay Full Amount"
+   * option.
+   *
+   * This is the ONLY thing that distinguishes a 0% "pay in full" option
+   * from "no advance at all". Without it, the two read identically and
+   * the storefront would tell the customer to send ৳0 up front for an
+   * option labelled "Pay Full Amount".
+   */
+  payFullAmount?: boolean;
+  /**
+   * The id of the advance option the customer chose. Null for a legacy
+   * order, or one priced by the admin's per-order override.
+   */
+  advanceOptionId?: string | null;
+  /**
+   * The option's label at order time — a later rename never rewrites
+   * what the customer read.
+   */
+  advanceOptionName?: string;
+  /**
+   * The option's description at order time — so the email still shows
+   * the customer what they were shown.
+   */
+  advanceOptionDescription?: string;
 }
 
 export interface IOrder {
@@ -206,8 +252,29 @@ export interface IOrder {
    *
    * `'inside-ctg'` = Chattogram city and its suburbs (the cheaper
    * rate); `'outside-ctg'` = every other district.
+   *
+   * KEPT FOR BACK-COMPATIBILITY. Shipping options are now admin-managed
+   * rows in the `ShippingOption` collection, and `shippingSnapshot` is
+   * the authoritative record for new orders. This field stays on the
+   * order so one placed before that change still reads correctly.
    */
   shippingZone: ShippingZoneId;
+  /**
+   * The shipping option this order was priced on, frozen at creation.
+   * Absent on orders placed before shipping options became admin-managed.
+   */
+  shippingSnapshot?: IShippingSnapshot | null;
+  /**
+   * The courier that carries this parcel, frozen at creation.
+   *
+   * This is a SNAPSHOT rather than a live read of the static partner
+   * list: the order must record which courier actually carried the
+   * parcel, even if the list in the code changes later. It follows the
+   * same precedent as `shippingSnapshot` and `productSnapshot`.
+   *
+   * Absent on orders placed before delivery partners existed.
+   */
+  deliveryPartnerSnapshot?: IDeliveryPartnerSnapshot | null;
   total: number;
   paidAmount: number;
   paymentMethod?: Types.ObjectId | null;
@@ -251,6 +318,22 @@ export interface IOrder {
    * confirmation.
    */
   confirmationEmailError?: string | null;
+  /**
+   * When the new-order notification to the STORE was sent.
+   *
+   * The customer gets a confirmation; the shop owner gets an "a new order
+   * has come in" alert. This is the atomic claim for that alert — taken
+   * before the send, released again if the provider rejects it.
+   */
+  adminNotificationSentAt?: Date | null;
+  /**
+   * Why the new-order notification to the store was NOT delivered.
+   *
+   * A failed send RELEASES the `adminNotificationSentAt` claim and
+   * writes the reason here, so a transient provider failure never
+   * permanently silences the shop's order alerts.
+   */
+  adminNotificationError?: string | null;
   /**
    * Per-status email delivery state.
    *
@@ -373,6 +456,22 @@ export interface PublicOrder {
    * quoted, not just the amount.
    */
   shippingZone: ShippingZoneId;
+  /**
+   * The shipping option this order was priced on, frozen at creation.
+   * Absent on orders placed before shipping options became admin-managed.
+   */
+  shippingSnapshot?: IShippingSnapshot | null;
+  /**
+   * The courier that carries this parcel, frozen at creation.
+   *
+   * This is a SNAPSHOT rather than a live read of the static partner
+   * list: the order must record which courier actually carried the
+   * parcel, even if the list in the code changes later. It follows the
+   * same precedent as `shippingSnapshot` and `productSnapshot`.
+   *
+   * Absent on orders placed before delivery partners existed.
+   */
+  deliveryPartnerSnapshot?: IDeliveryPartnerSnapshot | null;
   total: number;
   paymentMethod?: PublicPaymentMethod | null;
   paymentStatus: PaymentStatus;
@@ -402,6 +501,13 @@ export interface PublicOrder {
    */
   confirmationEmailSentAt?: Date | null;
   confirmationEmailError?: string | null;
+  /**
+   * Whether the new-order notification to the STORE was delivered, and
+   * why not if it failed. Admin-only — surfaced in the order detail
+   * dialog so the dashboard can show that the store alert is outstanding.
+   */
+  adminNotificationSentAt?: Date | null;
+  adminNotificationError?: string | null;
   /**
    * Per-status email delivery state. Admin-only — surfaced in the
    * order detail dialog so the dashboard can show whether the dispatch

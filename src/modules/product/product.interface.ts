@@ -65,6 +65,11 @@ export interface IProduct {
   brand: Types.ObjectId;
   genres: Types.ObjectId[];
   description: string;
+  /**
+   * The name of the perfume this one duplicates — plain text, never a link.
+   * Empty when the product is not a duplicate.
+   */
+  dupeOf?: string;
   notes: IProductNotes;
   /** The product's own FAQ list — at most `MAX_PRODUCT_FAQS` entries. */
   faqs: IProductFaq[];
@@ -109,6 +114,11 @@ export interface PublicProduct {
   brand: PublicBrand | null;
   genres: PublicGenre[];
   description: string;
+  /**
+   * The name of the perfume this one duplicates — plain text, never a link.
+   * Empty when the product is not a duplicate.
+   */
+  dupeOf?: string;
   notes: { top: PublicNote[]; middle: PublicNote[]; base: PublicNote[] };
   /** The product's own FAQ list. Empty when the seller added none. */
   faqs: IProductFaq[];
