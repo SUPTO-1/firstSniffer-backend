@@ -36,5 +36,5 @@ export const BRAND_QUERY_CONFIG: QueryConfig = {
     isFeatured: 'boolean',
   },
   defaultSort: '-createdAt',
-  maxLimit: 100,
+  maxLimit: 1000,
 };

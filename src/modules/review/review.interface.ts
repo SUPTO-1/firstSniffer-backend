@@ -21,10 +21,18 @@ export interface IReview {
   order?: Types.ObjectId;
   /** The bottle size a product review is about. */
   size?: '3ml' | '5ml' | '10ml' | '15ml' | '30ml';
-  customer: Types.ObjectId;
+  /**
+   * The customer who wrote the review.
+   *
+   * NULLABLE — a global review may have no customer (an admin recorded a
+   * WhatsApp testimonial from someone who never signed in).
+   */
+  customer?: Types.ObjectId | null;
   rating: number;
-  title: string;
-  comment: string;
+  /** OPTIONAL for a global review; required for a product review. */
+  title?: string;
+  /** OPTIONAL for a global review (if it has a photo); required for a product review. */
+  comment?: string;
   images: { url: string; fileId: string }[];
   status: ReviewStatus;
   isActive: boolean;
@@ -48,7 +56,11 @@ export interface PublicReview {
   order?: { id: string; orderNumber: string } | null;
   /** The size a product review is about. */
   size?: string | null;
-  customer: { id: string; name: string };
+  /**
+   * NULLABLE — a global review may have no customer. The public API then
+   * renders the author as "Verified Customer".
+   */
+  customer: { id: string; name: string } | null;
   rating: number;
   title: string;
   comment: string;

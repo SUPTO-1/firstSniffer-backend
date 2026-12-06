@@ -1,5 +1,6 @@
 import type { Response } from 'express';
 import PDFDocument from 'pdfkit';
+import { getStoreContactEmail } from '../email/storeContact';
 import type { OrderDoc } from './order.interface';
 import type { PublicOrderPayment } from './orderPayment.interface';
 
@@ -109,7 +110,7 @@ function drawInvoice(
     .font('Helvetica')
     .fontSize(9)
     .fillColor('#666666')
-    .text('hello@firstsniffer.bd', margin, margin + 26);
+    .text(getStoreContactEmail(), margin, margin + 26);
 
   // Right-side invoice label
   doc
@@ -303,26 +304,100 @@ function drawInvoice(
     .stroke();
   rowY += 14;
 
-  /* ----- Totals block (right-aligned) ----- */
-  const totalsLeft = pageWidth - margin - 200;
+  /* ----- Totals block (right-aligned) -----
+   *
+   * A TWO-COLUMN GRID with a fixed gutter.
+   *
+   * WHY NOT ONE WIDE LABEL COLUMN
+   * ------------------------------
+   * The label used to live in a 120pt-wide box, but the labels are not
+   * short: "Shipping (Inside Chattogram)" is 156pt wide at 10pt
+   * Helvetica, and a longer delivery-zone name runs past 190pt. So the
+   * label WRAPPED onto a second line — while `rowY` advanced by only
+   * one line height. The wrapped second line therefore landed ON TOP of
+   * the next row, and the divider rule struck through it. On the
+   * invoice that read as "Shipping (Inside / Chattogram)" overlapping
+   * "Total".
+   *
+   * THE FIX
+   * -------
+   * 1. The label column is wide enough for the longest realistic
+   *    label, and the label is measured BEFORE drawing. If it still
+   *    would not fit, it is TRUNCATED with an ellipsis rather than
+   *    wrapped — a wrapped label is what caused the collision.
+   * 2. `rowY` advances by a FIXED line height, so every row in the
+   *    grid is exactly one line tall and two rows can never overlap.
+   */
+  /**
+   * The width of the whole totals grid.
+   *
+   * 300pt is enough for "Shipping (Inside Dhaka Metropolitan)" (197pt)
+   * plus the value column, so the common case needs no truncation at
+   * all. The block still sits on the right of the page.
+   */
+  const totalsWidth = 300;
+  const totalsLeft = pageWidth - margin - totalsWidth;
   const totalsValueX = pageWidth - margin;
   const lineH = 16;
+  /** The value column, right-aligned against the page margin. */
+  const valueWidth = 92;
+  /** The label column: everything left of the gutter. */
+  const labelWidth = totalsWidth - valueWidth;
 
   const drawTotalLine = (
     label: string,
     value: string,
     opts: { bold?: boolean; color?: string } = {}
   ): void => {
+    const font = opts.bold ? 'Helvetica-Bold' : 'Helvetica';
+    const size = opts.bold ? 11 : 10;
+
+    /**
+     * TRUNCATE rather than wrap.
+     *
+     * The label is measured and shortened to fit the column. Wrapping is
+     * what produced the overlap in the first place — and a totals block
+     * is a grid, so every row must stay exactly one line tall.
+     *
+     * `widthOfString` measures with the CURRENT font, so the font and
+     * size are set before measuring rather than passed as options.
+     */
+    doc.font(font).fontSize(size);
+    const natural = doc.widthOfString(label);
+    let text = label;
+    if (natural > labelWidth) {
+      let ellipsis = `${label}…`;
+      // Drop characters from the end until the ellipsis fits.
+      while (
+        ellipsis.length > 1 &&
+        doc.widthOfString(ellipsis) > labelWidth
+      ) {
+        ellipsis = `${ellipsis.slice(0, -2).trimEnd()}…`;
+      }
+      text = ellipsis;
+    }
+
     doc
-      .font(opts.bold ? 'Helvetica-Bold' : 'Helvetica')
-      .fontSize(opts.bold ? 11 : 10)
+      .font(font)
+      .fontSize(size)
       .fillColor(opts.color ?? '#444444')
-      .text(label, totalsLeft, rowY, { width: 120, align: 'right' });
+      .text(text, totalsLeft, rowY, {
+        width: labelWidth,
+        align: 'right',
+        lineBreak: false,
+        ellipsis: true,
+      });
+
     doc
-      .font(opts.bold ? 'Helvetica-Bold' : 'Helvetica')
-      .fontSize(opts.bold ? 11 : 10)
+      .font(font)
+      .fontSize(size)
       .fillColor(opts.color ?? '#111111')
-      .text(value, totalsValueX - 80, rowY, { width: 80, align: 'right' });
+      .text(value, totalsValueX - valueWidth, rowY, {
+        width: valueWidth,
+        align: 'right',
+        lineBreak: false,
+      });
+
     rowY += opts.bold ? lineH + 2 : lineH;
   };
 
@@ -356,21 +431,69 @@ function drawInvoice(
 
   drawTotalLine('Total', BDT.format(order.total), { bold: true });
 
+  /**
+   * THE ADVANCE / BALANCE SPLIT.
+   *
+   * `paidAmount` is money the store has actually RECEIVED. The advance
+   * is money the customer OWES up front. Those are different things,
+   * and the old invoice collapsed them: it printed "Due: 260" on an
+   * order where 78 was still owed up front, so a customer reading the
+   * invoice was told they owed the whole amount — contradicting the
+   * 30% they were quoted at checkout.
+   *
+   * The invoice now shows the three distinct numbers:
+   *
+   *   Advance due    — the up-front amount from the frozen snapshot
+   *   Received       — what has actually been paid in
+   *   Balance due    — what is still owed (on delivery)
+   *
+   * The arithmetic is anchored on the FROZEN snapshot, so the invoice
+   * always describes the terms the customer agreed to, not whatever the
+   * live advance rule says today.
+   */
+  const snapshot = order.paymentSnapshot;
+  const advanceRequired = snapshot?.advanceRequired === true;
+  const advanceAmount = advanceRequired
+    ? Math.max(0, Math.min(snapshot?.advanceAmount ?? 0, order.total))
+    : 0;
   const paid = order.paidAmount ?? 0;
-  drawTotalLine('Paid', BDT.format(paid), {
+
+  if (advanceRequired) {
+    const advanceLabel = snapshot?.payFullAmount
+      ? 'Full payment'
+      : `Advance due (${snapshot?.advancePercent ?? 0}%)`;
+    drawTotalLine(advanceLabel, BDT.format(advanceAmount), {
+      color: '#444444',
+    });
+  }
+
+  drawTotalLine('Received', BDT.format(paid), {
     color: paid > 0 ? '#0F766E' : '#444444',
   });
 
-  const due = Math.max(0, order.total - paid);
+  /**
+   * THE BALANCE.
+   *
+   * What is still owed = the total, minus everything already received.
+   * When an advance was quoted, the advance itself counts toward the
+   * balance only once it has actually been received — otherwise the
+   * invoice would show the balance as already partly settled before
+   * the money arrived.
+   */
+  const balanceDue = Math.max(0, order.total - paid);
+
   if (paid > order.total) {
     drawTotalLine('Overpaid', BDT.format(paid - order.total), {
       color: '#0F766E',
     });
-    drawTotalLine('Due', BDT.format(0), { color: '#0F766E', bold: true });
-  } else {
-    drawTotalLine('Due', BDT.format(due), {
+    drawTotalLine('Balance due', BDT.format(0), {
+      color: '#0F766E',
       bold: true,
-      color: due === 0 ? '#0F766E' : '#B91C1C',
+    });
+  } else {
+    drawTotalLine('Balance due', BDT.format(balanceDue), {
+      bold: true,
+      color: balanceDue === 0 ? '#0F766E' : '#B91C1C',
     });
   }
 

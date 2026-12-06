@@ -179,5 +179,5 @@ export const PRODUCT_QUERY_CONFIG: QueryConfig = {
     'notes.base': 'csv',
   },
   defaultSort: '-createdAt',
-  maxLimit: 100,
+  maxLimit: 1000,
 };

@@ -20,12 +20,17 @@ export const fileIdLike = z.string().trim().min(1).max(128);
  * Paged-list query schema shared by every master-data module. Uses
  * `.passthrough()` so unknown keys are silently dropped by the Query Builder
  * whitelist rather than rejected by Zod.
+ *
+ * `limit` is capped at 1000 to match the `maxLimit` ceiling the Query Builder
+ * enforces per module. The two caps have to agree: Zod rejects the request
+ * outright when `limit` exceeds this value, so a module whose `maxLimit` is
+ * higher than this would silently fall back to a smaller page size.
  */
 export const masterListQuerySchema = z
   .object({
     search: z.string().optional(),
     page: z.coerce.number().int().positive().optional(),
-    limit: z.coerce.number().int().positive().max(100).optional(),
+    limit: z.coerce.number().int().positive().max(1000).optional(),
     sort: z.string().optional(),
   })
   .passthrough();

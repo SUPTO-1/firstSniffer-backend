@@ -167,7 +167,18 @@ export const listPublicReviews = asyncHandler(
         };
 
         if (kind === 'global') {
-          /* A global review has no product — no join, no orphan-drop. */
+          /**
+           * A global review has no product — no join, no orphan-drop.
+           *
+           * But it must have SOMETHING to show: a comment, a photo, or
+           * both. A legacy or hand-edited row with neither would render
+           * as an empty card on the landing page, so it is dropped here
+           * as well as at write time.
+           */
+          const hasComment = base.comment.trim().length > 0;
+          const hasImage = base.images.length > 0;
+          if (!hasComment && !hasImage) return null;
+
           return base;
         }
 

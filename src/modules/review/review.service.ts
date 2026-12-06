@@ -1,5 +1,6 @@
 import { ApiError } from '../../utils/ApiError';
 import { Types } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import { Review } from './review.model';
 import { Product } from '../product/product.model';
 import { User } from '../user/user.model';
@@ -27,6 +28,13 @@ const WRITABLE_REVIEW_KEYS = [
   'product',
   'order',
   'size',
+  /**
+   * `customer` is writable so an admin can ATTACH a customer to a
+   * customerless global review later. It is dropped for product reviews
+   * in `updateReview` — a product review's customer comes from its
+   * order and must never be reassigned by hand.
+   */
+  'customer',
 ] as const;
 
 /**
@@ -58,9 +66,23 @@ export function buildProductReviewDedupeKey(
   return `p:${orderId}:${productId}:${size}`;
 }
 
-/** The key for a global review: one per customer. */
-export function buildGlobalReviewDedupeKey(customerId: string): string {
-  return `g:${customerId}`;
+/**
+ * The key for a global review.
+ *
+ *   - WITH a customer → `g:<customerId>` — one global review per customer.
+ *     Unchanged, so existing rows keep their key and no migration is
+ *     needed.
+ *   - WITHOUT a customer → `g:anon:<uuid>` — a throwaway key. There is no
+ *     identity to police, so each customerless review is its own review.
+ *
+ * The `anon` marker cannot collide with the customer namespace: a customer
+ * id is a 24-char hex string and can never contain a colon.
+ */
+export function buildGlobalReviewDedupeKey(
+  customerId: string | null | undefined
+): string {
+  if (customerId) return `g:${customerId}`;
+  return `g:anon:${randomUUID()}`;
 }
 
 /* ============================================================
@@ -88,7 +110,17 @@ export async function toPublicReview(doc: ReviewDoc | null): Promise<PublicRevie
     };
   }
 
-  const customer = await User.findById(doc.customer).select('name').lean().exec();
+  /**
+   * The customer's display name.
+   *
+   * A GLOBAL review may have NO customer — an admin can file a WhatsApp
+   * testimonial on behalf of a buyer who never signed in. `findById(undefined)`
+   * throws a CastError, so the lookup is guarded rather than assumed.
+   */
+  const customerId = doc.customer ? String(doc.customer) : null;
+  const customer = customerId
+    ? await User.findById(customerId).select('name').lean().exec()
+    : null;
 
   let order: PublicReview['order'] = null;
   if (doc.order) {
@@ -105,10 +137,12 @@ export async function toPublicReview(doc: ReviewDoc | null): Promise<PublicRevie
     product,
     order,
     size: doc.size ?? null,
-    customer: {
-      id: String(doc.customer),
-      name: (customer as { name?: string } | undefined)?.name ?? '',
-    },
+    customer: customerId
+      ? {
+          id: customerId,
+          name: (customer as { name?: string } | undefined)?.name ?? '',
+        }
+      : null,
     rating: (raw.rating as number) ?? 0,
     title: (raw.title as string) ?? '',
     comment: (raw.comment as string) ?? '',
@@ -134,8 +168,9 @@ export interface CreateReviewInput {
   /**
    * The customer the review is filed against.
    *
-   * For a GLOBAL review this is REQUIRED — there is no order to read it
-   * from, because a Facebook/WhatsApp buyer never signed in.
+   * For a GLOBAL review this is OPTIONAL — a Facebook/WhatsApp buyer may
+   * never have signed in, so there may be nobody to attach. A review with
+   * no customer publishes as "Verified Customer".
    *
    * For a PRODUCT review it is IGNORED: the order already knows who it
    * belongs to, so the customer is derived from the order. An admin
@@ -143,8 +178,10 @@ export interface CreateReviewInput {
    */
   customer?: string;
   rating: number;
-  title: string;
-  comment: string;
+  /** OPTIONAL for a global review; required for a product review. */
+  title?: string;
+  /** OPTIONAL for a global review (if it has a photo); required for a product review. */
+  comment?: string;
   images?: { url: string; fileId: string }[];
   /** Admin-only. A customer's review always starts pending. */
   status?: ReviewStatus;
@@ -160,14 +197,31 @@ export async function createReview(input: CreateReviewInput): Promise<PublicRevi
   const kind: ReviewKind = input.kind === 'global' ? 'global' : 'product';
 
   let dedupeKey: string;
-  let customerId: string;
+  let customerId: string | null;
 
   if (kind === 'global') {
-    if (!input.customer) {
-      throw ApiError.badRequest('A global review requires a customer');
-    }
-    customerId = input.customer;
+    /**
+     * A global review may have NO customer — an admin recording a
+     * WhatsApp testimonial from someone who never signed in. There is
+     * then no identity to police, so the dedupe key is a throwaway one
+     * and the review is published as "Verified Customer".
+     */
+    customerId = input.customer ? String(input.customer) : null;
     dedupeKey = buildGlobalReviewDedupeKey(customerId);
+
+    /**
+     * The "comment OR photo" rule.
+     *
+     * A global review has to carry SOMETHING to show. The HTTP layer
+     * (zod) already checks this, but the service is the last line of
+     * defence for any non-HTTP caller.
+     */
+    const comment = String(input.comment ?? '').trim();
+    const images = input.images ?? [];
+    const hasImage = images.some((i) => i && (i.url || i.fileId));
+    if (!comment && !hasImage) {
+      throw ApiError.badRequest('Add a comment, a photo, or both');
+    }
   } else {
     if (!input.product || !input.order || !input.size) {
       throw ApiError.badRequest(
@@ -221,7 +275,7 @@ export async function createReview(input: CreateReviewInput): Promise<PublicRevi
       product: kind === 'product' ? input.product : undefined,
       order: kind === 'product' ? input.order : undefined,
       size: kind === 'product' ? input.size : undefined,
-      customer: customerId,
+      customer: customerId ?? undefined,
       rating: input.rating,
       title: input.title,
       comment: input.comment,
@@ -388,6 +442,13 @@ export async function listReviews(
     }
     delete d._id;
     delete d.__v;
+    /**
+     * A global review may have no title and no comment, so the admin
+     * table would render `undefined` in those cells. Coalesce to '' so
+     * the table always has a string to show.
+     */
+    if (d.title === undefined || d.title === null) d.title = '';
+    if (d.comment === undefined || d.comment === null) d.comment = '';
     return d as unknown as IReview;
   });
 
@@ -463,6 +524,44 @@ export async function updateReview(
     input as Record<string, unknown>,
     WRITABLE_REVIEW_KEYS
   );
+
+  /**
+   * The customer is only writable on a GLOBAL review.
+   *
+   * A product review's customer comes from its order — it is proof the
+   * reviewer actually bought the item. Letting an admin retype it would
+   * break that proof, so the key is dropped entirely for product reviews.
+   *
+   * And an empty value means "leave the existing customer alone", not
+   * "detach the customer" — zod's `objectId` rejects `null`/`''` anyway,
+   * so the admin API omits the key rather than sending a blank.
+   */
+  if (existing.kind !== 'global') {
+    delete set.customer;
+  } else if (set.customer === null || set.customer === '') {
+    delete set.customer;
+  }
+
+  /**
+   * The "comment OR photo" rule, evaluated against the MERGED document.
+   *
+   * ⚠️ The `pre('validate')` model hook does NOT run on
+   * `findOneAndUpdate` — `runValidators: true` only runs the per-path
+   * validators. So the rule has to be enforced here, or an admin could
+   * clear both the comment and the photos and leave an empty card.
+   */
+  if (existing.kind === 'global') {
+    const nextComment =
+      'comment' in set ? String(set.comment ?? '') : String(existing.comment ?? '');
+    const nextImages = Array.isArray(set.images)
+      ? (set.images as { url?: string; fileId?: string }[])
+      : ((existing.images ?? []) as { url?: string; fileId?: string }[]);
+    const hasComment = nextComment.trim().length > 0;
+    const hasImage = nextImages.some((i) => i && (i.url || i.fileId));
+    if (!hasComment && !hasImage) {
+      throw ApiError.badRequest('Add a comment, a photo, or both');
+    }
+  }
 
   /* If images are replaced, fire-and-forget delete the old ones. */
   if (Array.isArray(input.images)) {

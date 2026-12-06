@@ -35,5 +35,5 @@ export const ATOMIZER_QUERY_CONFIG: QueryConfig = {
   searchFields: ['name', 'slug'],
   allowedFilters: { isActive: 'boolean' },
   defaultSort: '-createdAt',
-  maxLimit: 100,
+  maxLimit: 1000,
 };

@@ -14,6 +14,7 @@ import { Review } from '../modules/review/review.model';
 import { Order } from '../modules/order/order.model';
 import { Product } from '../modules/product/product.model';
 import { User } from '../modules/user/user.model';
+import { toPublicReview } from '../modules/review/review.service';
 import mongoose from 'mongoose';
 
 /**
@@ -27,6 +28,15 @@ import mongoose from 'mongoose';
  *   - pending / rejected / inactive reviews are NOT
  *   - the reviewer's identity is never leaked (no id, no email)
  *   - a review whose product is gone is dropped, not shown as an orphan
+ *
+ * They also cover the GLOBAL reviews — the Facebook/WhatsApp ones — which
+ * are the landing-page grid:
+ *
+ *   - a global review may have NO customer (it shows as "Verified Customer")
+ *   - a global review may have only a comment, or only a photo, or both
+ *   - a global review with NEITHER is refused at the database level
+ *   - a global review never leaks an id or an email
+ *   - global reviews are NOT served under the default `kind=product`
  */
 
 let app: Application;
@@ -44,7 +54,7 @@ interface PublicReviewRow {
   author: string;
   verified: boolean;
   date: string;
-  product: {
+  product?: {
     id: string;
     name: string;
     slug: string;
@@ -179,10 +189,10 @@ describe('GET /api/public/reviews — the storefront review feed', () => {
     expect(data[0].title).toBe('Superb scent');
     expect(data[0].comment).toContain('Lasts all day');
     expect(data[0].rating).toBe(5);
-    expect(data[0].product.name).toBe('Sauvage');
-    expect(data[0].product.slug).toBeTruthy();
-    expect(data[0].product.image).toBeTruthy();
-    expect(data[0].product.brandName).toBe('Dior');
+    expect(data[0].product?.name).toBe('Sauvage');
+    expect(data[0].product?.slug).toBeTruthy();
+    expect(data[0].product?.image).toBeTruthy();
+    expect(data[0].product?.brandName).toBe('Dior');
   });
 
   it('HIDES pending and rejected reviews — moderation still applies', async () => {
@@ -271,5 +281,194 @@ describe('GET /api/public/reviews — the storefront review feed', () => {
     // No Authorization header — this is the storefront path.
     const res = await request(app).get('/api/public/reviews').expect(200);
     expect(res.body.success).toBe(true);
+  });
+});
+
+/* ============================================================
+ * The GLOBAL reviews — the landing-page card grid
+ * ============================================================ */
+
+/**
+ * Builds a GLOBAL review directly in the database.
+ *
+ * The dedupe key is computed the way the service computes it:
+ *   - with a customer → `g:<customerId>` (one per customer)
+ *   - without one      → `g:anon:<uuid>` (a throwaway key)
+ *
+ * The overrides let a test build the shapes the admin form allows:
+ * a comment-only review, a photo-only review, or both.
+ */
+async function makeGlobalReview(
+  overrides: {
+    customer?: mongoose.Types.ObjectId | null;
+    comment?: string;
+    title?: string;
+    images?: { url: string; fileId: string }[];
+  } = {}
+) {
+  const hasCustomer = overrides.customer !== undefined;
+  const customer = hasCustomer ? overrides.customer : null;
+
+  const dedupeKey = customer
+    ? `g:${String(customer)}`
+    : `g:anon:${Math.random().toString(36).slice(2)}${Date.now()}`;
+
+  return Review.create({
+    kind: 'global',
+    customer: customer ?? undefined,
+    rating: 5,
+    title: overrides.title ?? 'Beautiful bottle',
+    comment: overrides.comment ?? 'Smells amazing, ordered again already.',
+    images: overrides.images ?? [{ url: 'https://img.test/global.jpg', fileId: 'file_g' }],
+    status: 'approved',
+    isActive: true,
+    dedupeKey,
+  });
+}
+
+describe('GET /api/public/reviews?kind=global — the landing-page grid', () => {
+  it('serves a global review WITH a customer, showing the customer name', async () => {
+    const named = await User.create({
+      name: 'WhatsApp Buyer',
+      email: `buyer-${Date.now()}@example.com`,
+      mobile: '01700000001',
+      password: 'hashed-password',
+    });
+    await makeGlobalReview({ customer: named._id });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global')
+      .expect(200);
+
+    const data = res.body.data as PublicReviewRow[];
+    expect(data).toHaveLength(1);
+    expect(data[0].author).toBe('WhatsApp Buyer');
+    expect(data[0].comment).toContain('Smells amazing');
+  });
+
+  it('serves a CUSTOMERLESS global review as "Verified Customer"', async () => {
+    await makeGlobalReview({ customer: null });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global')
+      .expect(200);
+
+    const data = res.body.data as PublicReviewRow[];
+    expect(data).toHaveLength(1);
+    expect(data[0].author).toBe('Verified Customer');
+  });
+
+  it('serves a COMMENT-ONLY global review — no photo needed', async () => {
+    await makeGlobalReview({
+      customer: null,
+      title: '',
+      comment: 'The seller was very helpful on WhatsApp.',
+      images: [],
+    });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global')
+      .expect(200);
+
+    const data = res.body.data as PublicReviewRow[];
+    expect(data).toHaveLength(1);
+    expect(data[0].comment).toContain('very helpful');
+    expect(data[0].title).toBe('');
+    expect(data[0].images).toHaveLength(0);
+  });
+
+  it('serves an IMAGE-ONLY global review — no comment needed', async () => {
+    await makeGlobalReview({
+      customer: null,
+      title: '',
+      comment: '',
+      images: [{ url: 'https://img.test/only.jpg', fileId: 'file_only' }],
+    });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global')
+      .expect(200);
+
+    const data = res.body.data as PublicReviewRow[];
+    expect(data).toHaveLength(1);
+    expect(data[0].comment).toBe('');
+    expect(data[0].title).toBe('');
+    expect(data[0].images[0].url).toBe('https://img.test/only.jpg');
+  });
+
+  it('REFUSES a global review with neither a comment nor a photo', async () => {
+    await expect(
+      makeGlobalReview({ customer: null, title: '', comment: '', images: [] })
+    ).rejects.toThrow(/comment, a photo, or both/i);
+  });
+
+  it('NEVER leaks the reviewer identity of a global review', async () => {
+    const named = await User.create({
+      name: 'Private Buyer',
+      email: `private-${Date.now()}@example.com`,
+      mobile: '01700000002',
+      password: 'hashed-password',
+    });
+    await makeGlobalReview({ customer: named._id });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global')
+      .expect(200);
+
+    const raw = JSON.stringify(res.body.data);
+    expect(raw).not.toContain('@example.com');
+    expect(raw).not.toContain(String(named._id));
+  });
+
+  it('does NOT serve global reviews under the default kind=product', async () => {
+    await makeGlobalReview({ customer: null });
+
+    const res = await request(app).get('/api/public/reviews').expect(200);
+    expect(res.body.data as PublicReviewRow[]).toHaveLength(0);
+  });
+
+  it('drops a legacy global row that has neither a comment nor a photo', async () => {
+    /**
+     * Hand-written past the model hook, so the database is bypassed on
+     * purpose — this is the legacy/hand-edited case the public endpoint
+     * has to survive.
+     */
+    await Review.collection.insertOne({
+      kind: 'global',
+      rating: 5,
+      title: 'Old row',
+      comment: '',
+      images: [],
+      status: 'approved',
+      isActive: true,
+      dedupeKey: `g:anon:legacy-${Date.now()}`,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global')
+      .expect(200);
+
+    expect(res.body.data as PublicReviewRow[]).toHaveLength(0);
+  });
+});
+
+describe('toPublicReview — a customerless global review', () => {
+  it('does NOT throw and returns a null customer', async () => {
+    const doc = await makeGlobalReview({ customer: null });
+
+    /**
+     * `User.findById(undefined)` throws a Mongoose CastError, so this
+     * lookup has to be guarded. Every read path — GET, POST, PUT,
+     * approve, reject, DELETE — goes through this function, so an
+     * unguarded lookup would 500 on EVERY one of them.
+     */
+    const pub = await toPublicReview(doc);
+
+    expect(pub.customer).toBeNull();
+    expect(pub.kind).toBe('global');
+    expect(pub.title).toBe('Beautiful bottle');
+    expect(pub.comment).toContain('Smells amazing');
   });
 });
