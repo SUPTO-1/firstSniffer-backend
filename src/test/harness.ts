@@ -11,6 +11,7 @@ import { Occasion } from '../modules/occasion/occasion.model';
 import { Weather } from '../modules/weather/weather.model';
 import { Time } from '../modules/timeofday/time.model';
 import { Atomizer } from '../modules/atomizer/atomizer.model';
+import { Review } from '../modules/review/review.model';
 
 /**
  * Shared Mongo-backed test harness.
@@ -61,11 +62,40 @@ export async function connectTestDb(): Promise<void> {
 
   if (external) {
     await mongoose.connect(external, { dbName: TEST_DB_NAME, serverSelectionTimeoutMS: 10_000 });
+    await repairIndexes();
     return;
   }
 
   memoryServer = await MongoMemoryServer.create();
   await mongoose.connect(memoryServer.getUri(), { dbName: TEST_DB_NAME });
+  await repairIndexes();
+}
+
+/**
+ * Brings the test database's indexes in line with the models.
+ *
+ * The test database PERSISTS between runs, so it can carry indexes the
+ * models no longer declare — most importantly the reviews collection's
+ * legacy `{ product, customer }` compound index, which makes a customerless
+ * global review collide with the next one.
+ *
+ * Without this, a test would pass or fail depending on what the database
+ * looked like the last time someone ran it.
+ */
+async function repairIndexes(): Promise<void> {
+  /* eslint-disable no-console */
+  try {
+    await Review.collection.dropIndex('product_1_customer_1').catch(() => {
+      /* Not there — nothing to drop. */
+    });
+    await Review.collection.createIndex(
+      { dedupeKey: 1 },
+      { unique: true, name: 'dedupeKey_1' }
+    );
+  } catch (err) {
+    console.error('[test] index repair failed:', err);
+  }
+  /* eslint-enable no-console */
 }
 
 export async function disconnectTestDb(): Promise<void> {

@@ -45,10 +45,28 @@ const ReviewSchema = new Schema<ReviewDoc>(
       enum: ['3ml', '5ml', '10ml', '15ml', '30ml'],
       required: false,
     },
-    customer: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    /**
+     * The customer who wrote the review.
+     *
+     * OPTIONAL. A GLOBAL review is often an admin pasting a Facebook or
+     * WhatsApp testimonial from someone who never signed in — there may
+     * simply be no customer to attach. Such a review publishes as
+     * "Verified Customer".
+     *
+     * A PRODUCT review always has one (it comes from the order).
+     */
+    customer: { type: Schema.Types.ObjectId, ref: 'User', required: false, index: true },
     rating: { type: Number, required: true, min: 1, max: 5 },
-    title: { type: String, required: true, trim: true, maxlength: 200 },
-    comment: { type: String, required: true, trim: true, maxlength: 4000 },
+    /**
+     * OPTIONAL for a global review — a photo-only testimonial needs no
+     * headline. Required (min 2) for a product review.
+     */
+    title: { type: String, required: false, trim: true, maxlength: 200 },
+    /**
+     * OPTIONAL for a global review, as long as there is at least one
+     * photo. Required (min 2) for a product review.
+     */
+    comment: { type: String, required: false, trim: true, maxlength: 4000 },
     images: {
       type: [
         {
@@ -119,7 +137,10 @@ const ReviewSchema = new Schema<ReviewDoc>(
  *     reviews; the SIZE is in the key, so two sizes are two reviews;
  *     and the quantity is absent, so 2 bottles = 1 review.)
  *   - global review  → `g:<customerId>`
- *     (one per customer.)
+ *     (one per customer.) A customerless global review — an admin
+ *     recording a WhatsApp testimonial from someone with no account —
+ *     gets `g:anon:<uuid>` instead, so it does not collide with any
+ *     other customerless review.
  *
  * The key is always computed by the server — a client-supplied
  * `dedupeKey` is never trusted.
@@ -144,10 +165,30 @@ ReviewSchema.pre('validate', function (next) {
         new Error('A product review requires product, order and size')
       );
     }
+    if (!this.customer) {
+      return next(new Error('A product review requires a customer'));
+    }
   } else if (this.product || this.order || this.size) {
     return next(
       new Error('A global review cannot reference a product, order or size')
     );
+  }
+
+  /**
+   * A GLOBAL review must carry SOMETHING to show: a comment, a photo, or
+   * both. An empty card is not a review.
+   *
+   * ⚠️ This hook does NOT run on `findOneAndUpdate` — `runValidators: true`
+   * only runs the per-path validators, not document middleware. The
+   * update path therefore has its own guard in the service.
+   */
+  if (kind === 'global') {
+    const comment = String(this.comment ?? '').trim();
+    const images = (this.images ?? []) as { url?: string; fileId?: string }[];
+    const hasImage = images.some((i) => i && (i.url || i.fileId));
+    if (!comment && !hasImage) {
+      return next(new Error('Add a comment, a photo, or both'));
+    }
   }
 
   if (!this.dedupeKey) {
