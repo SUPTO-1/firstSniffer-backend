@@ -46,9 +46,43 @@ jobs:
 
       - name: Deploy
         run: |
+          # KEEPALIVE — the SSH session must survive a silent build.
+          #
+          # `npm run build` is `tsc`, which prints nothing while it works.
+          # Without a keepalive the session looks idle to the server and
+          # can be reaped mid-build.
           ssh -i ~/.ssh/id_deploy \
+              -o ServerAliveInterval=30 \
+              -o ServerAliveCountMax=20 \
+              -o BatchMode=yes \
               "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" 'bash -s' << 'REMOTE'
           set -euo pipefail
+
+          # ONLY ONE DEPLOY AT A TIME — THE LOCK IS SHARED WITH THE FRONTEND.
+          #
+          # The frontend and the backend are separate repos with separate
+          # workflows, so nothing stopped them from deploying at the same
+          # moment. On 2026-12-06 both merged within seconds of each other
+          # and both jobs SSHed into this same VPS and ran `npm ci` + a
+          # build concurrently.
+          #
+          # They killed each other:
+          #   - the frontend's `next build` (537 static pages) and the
+          #     backend's `tsc` competed for RAM, and the frontend's SSH
+          #     session died with "Connection reset by peer" (exit 255);
+          #   - the backend's build normally takes 65 seconds, but it ran
+          #     for 12.5 minutes and was killed with "The operation was
+          #     canceled" — it was starved, not slow.
+          #
+          # `flock` on a file in /tmp makes the two workflows mutually
+          # exclusive. Whichever job gets the lock first deploys; the other
+          # waits its turn instead of fighting for CPU and memory.
+          #
+          # `-w 1800` waits up to 30 minutes. If the lock cannot be
+          # taken in that time, fail loudly rather than silently colliding.
+          exec 9>/tmp/firstsniffer-deploy.lock
+          flock -w 1800 9
+          echo "Acquired the deploy lock."
 
           cd /opt/firstsniffer/backend
 
