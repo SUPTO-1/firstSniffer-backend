@@ -10,6 +10,7 @@ import publicCombosRoutes from './public.combos.routes';
 import publicCouponsRoutes from './public.coupons.routes';
 import publicShippingOptionsRoutes from './public.shippingOptions.routes';
 import publicAdvanceOptionsRoutes from './public.advanceOptions.routes';
+import publicAnnouncementsRoutes from './public.announcements.routes';
 import publicDeliveryPartnersRoutes from './public.deliveryPartners.routes';
 import publicVibeRoutes from './public.vibe.routes';
 
@@ -24,6 +25,7 @@ router.use('/combos', publicCombosRoutes);
 router.use('/coupons', publicCouponsRoutes);
 router.use('/shipping-options', publicShippingOptionsRoutes);
 router.use('/advance-options', publicAdvanceOptionsRoutes);
+router.use('/announcements', publicAnnouncementsRoutes);
 router.use('/delivery-partners', publicDeliveryPartnersRoutes);
 router.use('/', publicVibeRoutes);
 

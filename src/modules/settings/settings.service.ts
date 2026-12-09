@@ -45,11 +45,6 @@ const WRITABLE_SETTINGS_KEYS = [
   'heroPriceLabel',
   'heroPriceValue',
   'footerBlurb',
-  'announcementEnabled',
-  'announcementTitle',
-  'announcementBody',
-  'announcementLinkLabel',
-  'announcementLink',
 ] as const;
 
 /* ------------------------------------------------------------------
@@ -131,23 +126,16 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     'Authentic luxury perfume decants. Bangladesh’s favourite destination for genuine, hand-filled fragrances in considered sizes.';
 
   /**
-   * The site-wide announcement.
+   * THE SITE-WIDE ANNOUNCEMENT IS NOT HERE ANYMORE.
    *
-   * `announcementEnabled` is the master switch. It defaults to FALSE, so
-   * a store that never touches the announcement never sees the modal —
-   * the announcement is opt-in, not a site default.
+   * It used to be one title/body pair of flat fields on this singleton,
+   * shown to the customer in a modal. It now lives in its own
+   * collection (`src/modules/announcement/`) so the admin can publish
+   * SEVERAL of them, switch each one on and off, and order them.
    *
-   * The copy is NOT given a fallback. A blank title or body with the
-   * switch on would render an empty modal, which is worse than no
-   * modal — so the storefront treats "enabled but empty" as "nothing to
-   * show" and skips it entirely.
+   * The storefront reads that collection from
+   * `/api/public/announcements` — never from these settings.
    */
-  const announcementEnabled = (raw.announcementEnabled as boolean) ?? false;
-  const announcementTitle = (raw.announcementTitle as string)?.trim() ?? '';
-  const announcementBody = (raw.announcementBody as string)?.trim() ?? '';
-  const announcementLinkLabel =
-    (raw.announcementLinkLabel as string)?.trim() ?? '';
-  const announcementLink = (raw.announcementLink as string)?.trim() ?? '';
 
   return {
     id: raw._id ? String(raw._id) : 'global',
@@ -209,13 +197,6 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     footer: {
       blurb: footerBlurb,
     },
-    announcement: {
-      enabled: announcementEnabled,
-      title: announcementTitle,
-      body: announcementBody,
-      linkLabel: announcementLinkLabel,
-      link: announcementLink,
-    },
     /* flat aliases (back-compat) */
     insideCtgCharge,
     outsideCtgCharge,
@@ -247,11 +228,6 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     discountSubheadline,
     discountCtaLabel,
     footerBlurb,
-    announcementEnabled,
-    announcementTitle,
-    announcementBody,
-    announcementLinkLabel,
-    announcementLink,
     updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
     updatedAt: raw.updatedAt?.toISOString?.(),
   };

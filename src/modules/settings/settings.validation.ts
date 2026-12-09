@@ -113,18 +113,20 @@ export const updateSettingsSchema = z
     footerBlurb: z.string().trim().min(1).max(400).optional(),
 
     /**
-     * Site-wide announcement.
+     * The site-wide announcement is NOT a settings field any more.
      *
-     * The copy fields are allowed to be EMPTY — the admin may want to
-     * prepare the text before switching the announcement on. The
-     * storefront treats "enabled but empty" as "nothing to show".
+     * It was one title/body pair here, shown to the customer in a
+     * modal. It now lives in its own collection
+     * (`src/modules/announcement/`) so the admin can publish SEVERAL
+     * of them and toggle each one — which a flat set of settings
+     * scalars cannot express.
+     *
+     * The keys are dropped from this STRICT schema, so a request that
+     * still sends the old fields is rejected rather than silently
+     * accepted and dropped. That is deliberate: a stale client sending
+     * `announcementTitle` should fail loudly, not quietly write a
+     * field that no longer has any effect.
      */
-    announcementEnabled: z.coerce.boolean().optional(),
-    announcementTitle: z.string().trim().max(120).optional(),
-    announcementBody: z.string().trim().max(500).optional(),
-    announcementLinkLabel: z.string().trim().max(40).optional(),
-    /** Allow relative paths (`/products`) and full URLs. */
-    announcementLink: z.string().trim().max(500).optional(),
   })
   .strict()
   .superRefine((data, ctx) => {

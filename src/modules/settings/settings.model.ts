@@ -183,44 +183,18 @@ const SettingsSchema = new Schema<ISettings>(
       maxlength: 40,
     },
 
-    /* ---------- Site-wide announcement ---------- */
-    /**
-     * A short announcement shown to every visitor in a MODAL the moment
-     * they land on the site.
+    /* ---------- Site-wide announcement ----------
      *
-     * It is a modal rather than a banner because the header is FIXED — a
-     * bar above it would either overlap it or shift every page's
-     * content down by an unpredictable amount. A modal sits above
-     * everything and is dismissed with a cross.
+     * GONE. The announcement used to be ONE title/body pair of flat
+     * fields on this singleton, shown to the customer in a modal. It
+     * now lives in its own collection (`src/modules/announcement/`) so
+     * the admin can publish SEVERAL of them, switch each one on and
+     * off, and order them.
      *
-     * `announcementEnabled` is the master switch: the announcement is
-     * hidden entirely when it is false, whatever the other fields say.
+     * The fields are not merely unused here — they are REMOVED, so a
+     * stale `announcementTitle` cannot sit in the database pretending
+     * to be live. The new collection is the only source of truth.
      */
-    announcementEnabled: { type: Boolean, default: false },
-    announcementTitle: {
-      type: String,
-      default: '',
-      trim: true,
-      maxlength: 120,
-    },
-    announcementBody: {
-      type: String,
-      default: '',
-      trim: true,
-      maxlength: 500,
-    },
-    announcementLinkLabel: {
-      type: String,
-      default: '',
-      trim: true,
-      maxlength: 40,
-    },
-    announcementLink: {
-      type: String,
-      default: '',
-      trim: true,
-      maxlength: 500,
-    },
 
     /* ---------- Footer content ---------- */
     footerBlurb: {
