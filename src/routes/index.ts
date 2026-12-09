@@ -24,6 +24,7 @@ import couponRoutes from '../modules/coupon/coupon.routes';
 import reviewRoutes from '../modules/review/review.routes';
 import shippingOptionRoutes from '../modules/shippingOption/shippingOption.routes';
 import advanceOptionRoutes from '../modules/advanceOption/advanceOption.routes';
+import announcementRoutes from '../modules/announcement/announcement.routes';
 import publicRoutes from '../modules/public';
 
 const router = Router();
@@ -65,6 +66,7 @@ router.use('/coupons', couponRoutes);
 router.use('/reviews', reviewRoutes);
 router.use('/shipping-options', shippingOptionRoutes);
 router.use('/advance-options', advanceOptionRoutes);
+router.use('/announcements', announcementRoutes);
 router.use('/public', publicRoutes);
 
 export default router;

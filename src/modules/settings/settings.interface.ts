@@ -68,13 +68,6 @@ export interface ISettings {
   discountSubheadline: string;
   discountCtaLabel: string;
 
-  /* Site-wide announcement (shown in a modal on first visit) */
-  announcementEnabled: boolean;
-  announcementTitle: string;
-  announcementBody: string;
-  announcementLinkLabel: string;
-  announcementLink: string;
-
   /* Footer content */
   footerBlurb: string;
 
@@ -181,21 +174,6 @@ export interface PublicSettings {
     blurb: string;
   };
 
-  /**
-   * Site-wide announcement — nested.
-   *
-   * Shown in a modal the first time a visitor lands on the site. The
-   * modal is dismissible and the dismissal is remembered for the rest
-   * of the browser session.
-   */
-  announcement: {
-    enabled: boolean;
-    title: string;
-    body: string;
-    linkLabel: string;
-    link: string;
-  };
-
   /* ---- Flat aliases (back-compat + convenience) ---- */
   insideCtgCharge: number;
   outsideCtgCharge: number;
@@ -233,13 +211,6 @@ export interface PublicSettings {
   discountSubheadline: string;
   discountCtaLabel: string;
   footerBlurb: string;
-
-  /* Announcement — flat aliases */
-  announcementEnabled: boolean;
-  announcementTitle: string;
-  announcementBody: string;
-  announcementLinkLabel: string;
-  announcementLink: string;
 
   updatedBy?: string;
   updatedAt?: string;
