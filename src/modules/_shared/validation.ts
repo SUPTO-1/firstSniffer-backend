@@ -179,6 +179,13 @@ export function sizeInMl(size: string): number {
  * order pipeline REQUIRES one for every online line, and rejects a
  * line whose atomizer is not compatible with its size. The price is
  * always read from the database, never from the request.
+ *
+ * `atomizerNickname` is the name the customer gave their bottle, e.g.
+ * "Rahim's Hawas". It is OPTIONAL free text — the customer writes it
+ * themselves, so it is never taken from any list, and it is stored on
+ * the ORDER rather than on the atomizer catalogue. An empty string is
+ * treated as "no nickname" rather than as an error, so a cleared field
+ * does not fail the whole order.
  */
 export const orderItemInput = z
   .object({
@@ -186,6 +193,12 @@ export const orderItemInput = z
     size: productSizeEnum,
     quantity: bottleQty,
     atomizer: objectId.optional(),
+    atomizerNickname: z
+      .string()
+      .trim()
+      .max(60, 'Bottle name must be 60 characters or fewer')
+      .optional()
+      .or(z.literal('').transform(() => undefined)),
   })
   .strict();
 export type OrderItemInput = z.infer<typeof orderItemInput>;

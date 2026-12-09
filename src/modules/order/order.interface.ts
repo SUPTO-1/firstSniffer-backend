@@ -56,6 +56,22 @@ export interface IAtomizerSnapshot {
   size: string;
   /** The per-bottle add-on that was CHARGED, in ৳. */
   additionalPrice: number;
+  /**
+   * The name the CUSTOMER gave this bottle, e.g. "Rahim's Hawas".
+   *
+   * OPTIONAL, and free text — the customer writes it themselves, so it is
+   * whatever they typed, not a value from any list.
+   *
+   * It lives on the ORDER, never on the Atomizer document: it describes
+   * THIS customer's bottle on THIS order, so two customers buying the same
+   * atomizer can each name theirs differently. The `Atomizer` catalogue
+   * has no nickname field and must not grow one.
+   *
+   * It is a snapshot value like the rest of this interface: the name the
+   * customer wrote is frozen onto the order, so an admin editing the order
+   * later cannot rewrite what the customer asked for.
+   */
+  nickname?: string;
 }
 
 /**

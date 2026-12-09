@@ -397,6 +397,12 @@ export interface OrderEmailLine {
 export interface OrderEmailPayload {
   customerName: string;
   orderNumber: string;
+  /**
+   * The invoice number. Auto-minted with the order, so it is present on
+   * every order — the customer sees it in the email and it names the
+   * attached PDF.
+   */
+  invoiceNumber?: string | null;
   orderDate: Date | string;
   items: OrderEmailLine[];
   subtotal: number;
@@ -621,6 +627,13 @@ ${advanceBlock}
 ${accountBlock}
 ${evidenceBlock}
 ${addressBlock}
+${
+  p.invoiceNumber
+    ? paragraph(
+        `Your invoice ${p.invoiceNumber} is attached to this email as a PDF.`
+      )
+    : ''
+}
 ${paragraph(
   'If anything looks wrong, reply to this email and we will sort it out before dispatch.'
 )}`;
@@ -681,6 +694,9 @@ ${paragraph(
     '',
     'DELIVERY ADDRESS',
     ...addressLines.map((line) => `- ${line}`),
+    ...(p.invoiceNumber
+      ? ['', `Your invoice ${p.invoiceNumber} is attached to this email as a PDF.`]
+      : []),
     ...(p.trackingUrl ? ['', `TRACK YOUR ORDER: ${p.trackingUrl}`] : []),
   ].join('\n');
 
@@ -1181,7 +1197,7 @@ export function buildOrderCancelledEmail(payload: OrderStatusEmailPayload): {
   const paymentText = refunded
     ? `We have already refunded ${formatBDT(paid)} to your original payment method. It may take a few business days to appear on your statement.`
     : paid > 0
-      ? `We received ${formatBDT(paid)} for this order and it will be refunded to your original payment method within 5–7 business days.`
+      ? `We received ${formatBDT(paid)} for this order and it will be refunded to your original payment method within hours.`
       : `No payment was received for this order, so there is nothing to refund.`;
 
   const paymentBlock = panel(

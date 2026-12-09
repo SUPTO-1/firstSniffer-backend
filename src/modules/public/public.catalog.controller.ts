@@ -136,6 +136,21 @@ export const listPublicFacetCounts = asyncHandler(
         gender: q.gender,
         minPrice: q.minPrice,
         maxPrice: q.maxPrice,
+        /**
+         * The flat note filter, forwarded here for the same reason it is
+         * forwarded by the listing endpoint: it is a REAL filter, not a
+         * decoration.
+         *
+         * Without it the sidebar counts would be computed against a
+         * different product set than the grid — the counts would ignore the
+         * note the customer selected, while the grid honoured it. That
+         * mismatch is invisible in the response and obvious on the page.
+         *
+         * `notesAny` is deliberately not a `PUBLIC_FACETS` key, so it gets no
+         * bucket of its own here — the three note layers keep their counts,
+         * and those counts are now computed against the narrowed set.
+         */
+        notesAny: q.notesAny,
       });
       if (excludeKey) {
         const and = (built.filter as Record<string, unknown>).$and as

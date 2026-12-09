@@ -49,6 +49,8 @@ interface PublicProductQuery {
   'notes.top'?: string;
   'notes.middle'?: string;
   'notes.base'?: string;
+  /** Note ids matched across ANY of the three note layers (CSV). */
+  notesAny?: string;
   gender?: string;
   minPrice?: number;
   maxPrice?: number;
@@ -247,6 +249,7 @@ export const listPublicProducts = asyncHandler(
         'notes.middle': q['notes.middle'],
         'notes.base': q['notes.base'],
       },
+      notesAny: q.notesAny,
       gender: q.gender,
       minPrice: q.minPrice,
       maxPrice: q.maxPrice,
