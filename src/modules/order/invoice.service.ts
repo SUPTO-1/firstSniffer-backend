@@ -60,17 +60,9 @@ export function streamInvoice(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     try {
-      const doc = new PDFDocument({
-        size: 'A4',
-        margin: 50,
-        info: {
-          Title: `Invoice ${order.invoiceNumber ?? order.orderNumber}`,
-          Author: 'First Sniffer',
-          Subject: `Order ${order.orderNumber}`,
-        },
-      });
+      const doc = createInvoiceDocument(order);
 
-      const filename = `Invoice-${order.invoiceNumber ?? order.orderNumber}.pdf`;
+      const filename = invoiceFilename(order);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
         'Content-Disposition',
@@ -80,6 +72,65 @@ export function streamInvoice(
       doc.on('error', (err: Error) => reject(err));
       doc.on('end', () => resolve());
       doc.pipe(res);
+
+      drawInvoice(doc, order, options);
+
+      doc.end();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+/**
+ * The filename an invoice is offered under, everywhere it appears —
+ * the download route's `Content-Disposition` and the email attachment.
+ */
+export function invoiceFilename(order: {
+  invoiceNumber?: string | null;
+  orderNumber?: string | null;
+}): string {
+  return `Invoice-${order.invoiceNumber ?? order.orderNumber}.pdf`;
+}
+
+function createInvoiceDocument(order: InvoiceOrder): PDFKit.PDFDocument {
+  return new PDFDocument({
+    size: 'A4',
+    margin: 50,
+    info: {
+      Title: `Invoice ${order.invoiceNumber ?? order.orderNumber}`,
+      Author: 'First Sniffer',
+      Subject: `Order ${order.orderNumber}`,
+    },
+  });
+}
+
+/**
+ * Render the invoice into a PDF Buffer instead of streaming it.
+ *
+ * The customer's order confirmation email carries the invoice as an
+ * attachment, and an email attachment has to be a value in memory — there is
+ * no response stream to pipe into. So the PDF is collected into a Buffer
+ * here, and the transport sends that.
+ *
+ * `drawInvoice` is already independent of the transport, so this is the same
+ * document the download route produces — byte for byte — just collected
+ * instead of streamed.
+ */
+export function buildInvoiceBuffer(
+  order: InvoiceOrder,
+  options: StreamInvoiceOptions
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    try {
+      const doc = createInvoiceDocument(order);
+      const chunks: Buffer[] = [];
+
+      doc.on('error', (err: Error) => reject(err));
+      doc.on('data', (chunk: Buffer | string) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
 
       drawInvoice(doc, order, options);
 
@@ -156,16 +207,33 @@ function drawInvoice(
     .fillColor('#888888')
     .text('BILL TO', margin, billY, { characterSpacing: 1.5 });
 
+  /**
+   * THE BILL-TO BLOCK.
+   *
+   * A guest's details live in `guestInfo` (an immutable snapshot taken at
+   * checkout); a registered customer's live details live on the populated
+   * `customer`. The invoice has to read whichever is present — a guest
+   * order would otherwise print "Customer" with no name and no phone.
+   *
+   * The guest snapshot wins where both exist, because it is what the order
+   * was actually placed with.
+   */
+  const billTo = {
+    name: order.guestInfo?.name ?? order.customer?.name,
+    phone: order.guestInfo?.phone ?? order.customer?.phone,
+    email: order.guestInfo?.email ?? order.customer?.email,
+  };
+
   doc
     .font('Helvetica-Bold')
     .fontSize(11)
     .fillColor('#111111')
-    .text(order.customer?.name ?? 'Customer', margin, billY + 14);
+    .text(billTo.name ?? 'Customer', margin, billY + 14);
 
   doc.font('Helvetica').fontSize(9).fillColor('#444444');
 
   const addr = order.shippingAddress;
-  const phone = order.customer?.phone;
+  const phone = billTo.phone;
   let nextY = billY + 30;
   if (addr?.address) {
     doc.text(addr.address, margin, nextY, { width: contentWidth / 2 });
@@ -180,8 +248,8 @@ function drawInvoice(
     doc.text(String(phone), margin, nextY);
     nextY = doc.y + 2;
   }
-  if (order.customer?.email) {
-    doc.text(String(order.customer.email), margin, nextY);
+  if (billTo.email) {
+    doc.text(String(billTo.email), margin, nextY);
     nextY = doc.y + 2;
   }
   /**
@@ -263,12 +331,23 @@ function drawInvoice(
     const atomizer = item.atomizer;
     if (atomizer) {
       const atomizerSize = atomizer.size ? ` · ${atomizer.size}` : '';
+      /**
+       * THE CUSTOMER'S OWN NAME FOR THEIR BOTTLE.
+       *
+       * Printed in quotes after the bottle's own name, so the person
+       * packing the parcel can read the label the customer asked for
+       * ("Bottle: Travel Spray · 10ml ("Rahim's Hawas")"). Without it
+       * the customer would get a bottle with a name on it that nothing
+       * on the paperwork mentions.
+       */
+      const nickname = atomizer.nickname?.trim();
+      const nicknamePart = nickname ? ` ("${nickname}")` : '';
       doc
         .font('Helvetica')
         .fontSize(8)
         .fillColor('#666666')
         .text(
-          `Bottle: ${atomizer.name}${atomizerSize} (+${BDT.format(
+          `Bottle: ${atomizer.name}${atomizerSize}${nicknamePart} (+${BDT.format(
             atomizer.additionalPrice
           )})`,
           margin + 8,

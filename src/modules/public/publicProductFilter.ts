@@ -121,6 +121,14 @@ export interface PublicProductFilterInput {
   search?: unknown;
   /** Multiselect facets keyed by PUBLIC_FACETS key (CSV strings). */
   facets?: Record<string, unknown>;
+  /**
+   * Note ids (CSV) matched across ANY of the three note layers.
+   *
+   * Deliberately NOT a `PUBLIC_FACETS` entry: that map is one key to one
+   * path, and every clause it produces is ANDed. A note-anywhere filter
+   * needs an OR across three paths inside a single clause.
+   */
+  notesAny?: unknown;
   gender?: unknown;
   minPrice?: unknown;
   maxPrice?: unknown;
@@ -206,6 +214,30 @@ export function buildPublicProductFilter(
     // facet-counts endpoint is aggregation-based, every id is cast up front so
     // the same filter object is correct on every code path.
     and.push({ [spec.path]: { $in: ids.map((id) => new Types.ObjectId(id)) } });
+  }
+
+  // ---- Notes across ANY layer -------------------------------------------
+  /**
+   * The vibe section offers ONE flat list of notes, so a selected note has
+   * to match a product wherever it sits — top, middle or base.
+   *
+   * The three per-layer facets (`notes.top`, `notes.middle`, `notes.base`)
+   * are ANDed independently, so sending all three would demand the product
+   * carry the note in EVERY layer — matching nothing. This clause ORs the
+   * three paths inside one clause, while still ANDing against the other
+   * facets (occasions, weathers) at the top level.
+   */
+  const notesAnyIds = parseIdCsv(input.notesAny, 40);
+  if (notesAnyIds.length > 0) {
+    const oids = notesAnyIds.map((id) => new Types.ObjectId(id));
+    and.push({
+      $or: [
+        { 'notes.top': { $in: oids } },
+        { 'notes.middle': { $in: oids } },
+        { 'notes.base': { $in: oids } },
+      ],
+    });
+    appliedFacets.notesAny = notesAnyIds;
   }
 
   // ---- Gender ------------------------------------------------------------

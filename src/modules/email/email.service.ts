@@ -179,6 +179,15 @@ export async function sendEmail(message: EmailMessage): Promise<SendEmailResult>
       subject: message.subject,
       html: message.html,
       ...(message.text ? { text: message.text } : {}),
+      ...(message.attachments?.length
+        ? {
+            attachments: message.attachments.map((a) => ({
+              content: a.content,
+              filename: a.filename,
+              contentType: a.contentType ?? 'application/octet-stream',
+            })),
+          }
+        : {}),
     });
 
     // The SDK reports application-level failures in the body rather than

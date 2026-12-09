@@ -35,6 +35,14 @@ const AtomizerSnapshotSchema = new Schema<IAtomizerSnapshot>(
     size: { type: String, default: '', trim: true },
     /** The per-bottle add-on that was charged, in ৳. */
     additionalPrice: { type: Number, required: true, min: 0 },
+    /**
+     * The name the customer gave this bottle, e.g. "Rahim's Hawas".
+     *
+     * OPTIONAL free text, and it belongs to the ORDER — not to the
+     * `Atomizer` document. Two customers can buy the same bottle and name
+     * theirs differently, so this can never live on the catalogue.
+     */
+    nickname: { type: String, default: '', trim: true, maxlength: 60 },
   },
   { _id: false }
 );

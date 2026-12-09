@@ -7,6 +7,22 @@
  * order?") belong to the caller.
  */
 
+/**
+ * A file carried alongside an email.
+ *
+ * The content is held in memory, so the caller is responsible for not
+ * building anything unreasonably large — the provider caps an email at
+ * 40 MB in total.
+ */
+export interface EmailAttachment {
+  /** The file's bytes. */
+  content: Buffer;
+  /** The name the recipient sees, e.g. `Invoice-1234.pdf`. */
+  filename: string;
+  /** The MIME type. Defaults to `application/octet-stream`. */
+  contentType?: string;
+}
+
 /** A rendered email ready for the provider. */
 export interface EmailMessage {
   /** Recipient. Must be a single, valid address. */
@@ -16,6 +32,8 @@ export interface EmailMessage {
   html: string;
   /** Optional plain-text fallback for clients that cannot render HTML. */
   text?: string;
+  /** Optional files to carry with the message — e.g. the invoice PDF. */
+  attachments?: EmailAttachment[];
 }
 
 /**

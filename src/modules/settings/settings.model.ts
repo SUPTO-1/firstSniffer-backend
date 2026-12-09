@@ -183,6 +183,45 @@ const SettingsSchema = new Schema<ISettings>(
       maxlength: 40,
     },
 
+    /* ---------- Site-wide announcement ---------- */
+    /**
+     * A short announcement shown to every visitor in a MODAL the moment
+     * they land on the site.
+     *
+     * It is a modal rather than a banner because the header is FIXED — a
+     * bar above it would either overlap it or shift every page's
+     * content down by an unpredictable amount. A modal sits above
+     * everything and is dismissed with a cross.
+     *
+     * `announcementEnabled` is the master switch: the announcement is
+     * hidden entirely when it is false, whatever the other fields say.
+     */
+    announcementEnabled: { type: Boolean, default: false },
+    announcementTitle: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 120,
+    },
+    announcementBody: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 500,
+    },
+    announcementLinkLabel: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 40,
+    },
+    announcementLink: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 500,
+    },
+
     /* ---------- Footer content ---------- */
     footerBlurb: {
       type: String,

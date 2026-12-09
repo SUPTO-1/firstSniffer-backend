@@ -11,6 +11,7 @@ import publicCouponsRoutes from './public.coupons.routes';
 import publicShippingOptionsRoutes from './public.shippingOptions.routes';
 import publicAdvanceOptionsRoutes from './public.advanceOptions.routes';
 import publicDeliveryPartnersRoutes from './public.deliveryPartners.routes';
+import publicVibeRoutes from './public.vibe.routes';
 
 const router = Router();
 
@@ -24,6 +25,7 @@ router.use('/coupons', publicCouponsRoutes);
 router.use('/shipping-options', publicShippingOptionsRoutes);
 router.use('/advance-options', publicAdvanceOptionsRoutes);
 router.use('/delivery-partners', publicDeliveryPartnersRoutes);
+router.use('/', publicVibeRoutes);
 
 /**
  * The order PREVIEW.

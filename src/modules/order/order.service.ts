@@ -104,6 +104,9 @@ function mapItem(doc: OrderDoc['items'][number]): PublicOrderItem {
             image: doc.atomizer.image,
             size: doc.atomizer.size,
             additionalPrice: doc.atomizer.additionalPrice,
+            /* The name the customer gave their bottle, if any. Absent on
+             * orders placed before the field existed. */
+            ...(doc.atomizer.nickname ? { nickname: doc.atomizer.nickname } : {}),
           },
         }
       : {}),
@@ -442,6 +445,14 @@ export interface CalculateInput {
     quantity: number;
     /** The id of the bottle this line ships in. */
     atomizer?: string;
+    /**
+     * The name the customer gave their bottle, e.g. "Rahim's Hawas".
+     *
+     * OPTIONAL free text typed by the customer at checkout. It is stored
+     * on the ORDER line, never on the Atomizer catalogue — there is no
+     * list of nicknames to pick from.
+     */
+    atomizerNickname?: string;
   }[];
   combos?: { combo: string; quantity: number }[];
   /**
@@ -790,6 +801,19 @@ export async function calculateOrder(input: CalculateInput): Promise<CalculateOu
         image: atomizer.image ?? '',
         size: compatibleSize.size,
         additionalPrice: atomizerAdditionalPrice,
+        /**
+         * THE NAME THE CUSTOMER GAVE THEIR BOTTLE.
+         *
+         * Free text the customer typed ("Rahim's Hawas"), so it comes
+         * from the REQUEST — there is no catalogue of nicknames to read
+         * it from. It describes this customer's bottle on this order, so
+         * it is stored on the order's snapshot and never on the
+         * `Atomizer` document.
+         *
+         * An empty or whitespace-only name is stored as an empty string,
+         * which the UI treats as "no nickname".
+         */
+        nickname: line.atomizerNickname?.trim() ?? '',
       },
       stockAllocations: [],
       availableMl: available,
@@ -1718,6 +1742,18 @@ export async function createOrder(
        */
       deliveryPartnerSnapshot: calc.deliveryPartner,
       total: calc.total,
+      /**
+       * HOW MUCH THE STORE HAS ACTUALLY RECEIVED.
+       *
+       * Zero at creation, ALWAYS — even when the customer supplied a
+       * transaction ID. A TrxID is the customer's CLAIM that they paid; it
+       * is not proof that the money arrived. Counting it here would let an
+       * unpaid order look paid in the admin panel and on the invoice, so
+       * the money could be shipped without ever being collected.
+       *
+       * `paidAmount` moves only when an admin records a payment against
+       * the order — see `recordOrderPayment`.
+       */
       paidAmount: 0,
       paymentMethod: input.paymentMethod ?? null,
       /**
@@ -1726,7 +1762,28 @@ export async function createOrder(
        * snapshot would be noise.
        */
       ...(paymentSnapshot ? { paymentSnapshot } : {}),
-      paymentStatus: 'unpaid',
+      /**
+       * THE INITIAL PAYMENT STATUS.
+       *
+       * 'unpaid' — nothing claimed, nothing received.
+       *
+       * 'pending_verification' — the customer DID claim to have paid, by
+       * supplying a transaction ID at checkout. This is the honest reading
+       * of what the store knows: money is claimed but not yet confirmed.
+       *
+       * It used to be 'unpaid' in both cases, which made the admin panel
+       * say "Unpaid" for an order the customer had already paid the
+       * advance on — the admin had to cross-check every order against the
+       * customer's screenshot to know a payment was even claimed, and
+       * 'unpaid' read as "this customer has not paid" rather than "this
+       * payment has not been checked yet".
+       *
+       * 'paid' is deliberately NOT reachable here. Only an admin can
+       * settle an order, and only once the whole amount is in.
+       */
+      paymentStatus: input.paymentDetails?.transactionId?.trim()
+        ? 'pending_verification'
+        : 'unpaid',
       orderStatus: 'pending',
       shippingAddress: input.shippingAddress,
       notes: input.notes ?? '',

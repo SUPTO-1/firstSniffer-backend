@@ -2,8 +2,13 @@ import { env } from '../../config/env';
 import { Order } from '../order/order.model';
 import type { OrderDoc } from '../order/order.interface';
 import { getPaymentTerms } from '../order/order.service';
+import {
+  buildInvoiceBuffer,
+  invoiceFilename,
+} from '../order/invoice.service';
 import { buildOrderConfirmationEmail, type OrderEmailPayload } from './email.templates';
 import { sendEmail } from './email.service';
+import type { EmailAttachment } from './email.interface';
 import { getStoreAddress } from './storeAddress';
 
 /**
@@ -153,6 +158,7 @@ export function buildOrderEmailPayload(
     payload: {
       customerName: name,
       orderNumber: order.orderNumber,
+      invoiceNumber: order.invoiceNumber ?? null,
       orderDate: order.createdAt ?? new Date(),
       items: [...items, ...comboLines],
       subtotal: order.subtotal ?? 0,
@@ -216,6 +222,7 @@ export async function sendOrderConfirmationEmail(
      */
     const order = (await Order.findById(orderId)
       .populate('customer', 'name email phone')
+      .populate('paymentMethod')
       .lean()
       .exec()) as OrderDoc | null;
     if (!order) return { sent: false, reason: 'no-recipient' };
@@ -241,7 +248,29 @@ export async function sendOrderConfirmationEmail(
      */
     payload.storeAddress = await getStoreAddress();
 
-    /* (4) CLAIM THE SEND.
+    /**
+     * (4) RENDER THE INVOICE.
+     *
+     * The customer gets the invoice as an email attachment, so it has to be
+     * rendered into memory here rather than streamed to a browser.
+     *
+     * This happens BEFORE the claim on purpose. The claim is sticky: once
+     * taken, it says "this order's confirmation has been dealt with" and is
+     * only cleared again if the SEND fails. If the PDF render were to happen
+     * after the claim and then throw, the claim would survive, the order
+     * would be stamped as "confirmation sent", and no retry would ever
+     * deliver anything — the exact dead end the claim-release below exists
+     * to prevent.
+     *
+     * The invoice is a bonus, not a precondition: if it cannot be rendered,
+     * the customer still gets the confirmation email, just without the file.
+     * `buildInvoiceAttachment` catches its own errors and returns `null`,
+     * so a render failure downgrades to "no attachment" rather than
+     * aborting the send.
+     */
+    const attachment = await buildInvoiceAttachment(order);
+
+    /* (5) CLAIM THE SEND.
      *
      * The filter requires `confirmationEmailSentAt` to still be null, so
      * exactly one caller can ever win the claim. Everyone else gets
@@ -262,7 +291,7 @@ export async function sendOrderConfirmationEmail(
       .exec();
     if (!claimed) return { sent: false, reason: 'already-sent' };
 
-    /* (5) Send. The transport never throws, but a template bug could —
+    /* (6) Send. The transport never throws, but a template bug could —
      * and it must still not break the order, which is already saved. */
     const message = buildOrderConfirmationEmail(payload);
     const result = await sendEmail({
@@ -270,6 +299,7 @@ export async function sendOrderConfirmationEmail(
       subject: message.subject,
       html: message.html,
       text: message.text,
+      ...(attachment ? { attachments: [attachment] } : {}),
     });
 
     if (!result.sent) {
@@ -321,6 +351,42 @@ export async function sendOrderConfirmationEmail(
       err instanceof Error ? err.message : 'Unknown error'
     );
     return { sent: false, reason: 'provider-error' };
+  }
+}
+
+/**
+ * Render the order's invoice into an email attachment.
+ *
+ * Returns `null` when the invoice cannot be rendered. The invoice is a
+ * convenience — the customer must still receive the confirmation email if
+ * the PDF fails, so a render error is logged and swallowed rather than
+ * aborting the send.
+ *
+ * The payments log is admin-only in the downloadable invoice, so the
+ * customer's copy is the clean version.
+ */
+async function buildInvoiceAttachment(
+  order: OrderDoc
+): Promise<EmailAttachment | null> {
+  try {
+    const buffer = await buildInvoiceBuffer(
+      order as unknown as Parameters<typeof buildInvoiceBuffer>[0],
+      { includePaymentsLog: false }
+    );
+    return {
+      content: buffer,
+      filename: invoiceFilename({
+        invoiceNumber: order.invoiceNumber,
+        orderNumber: order.orderNumber,
+      }),
+      contentType: 'application/pdf',
+    };
+  } catch (err) {
+    console.error(
+      `[email] Could not render the invoice for ${order.orderNumber}:`,
+      err instanceof Error ? err.message : 'Unknown error'
+    );
+    return null;
   }
 }
 

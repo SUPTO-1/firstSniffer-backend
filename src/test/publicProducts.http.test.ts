@@ -262,6 +262,67 @@ describe('Catalog endpoints used by the filter sidebar', () => {
   }
 });
 
+describe('The flat note filter (notesAny)', () => {
+  /**
+   * `notesAny` is the filter the landing page's "Match Your Vibe" section
+   * produces: ONE flat list of notes, matched wherever the note sits.
+   *
+   * It exists because the per-layer facets (`notes.top` / `notes.middle` /
+   * `notes.base`) are ANDed independently — sending all three would demand
+   * the product carry the note in EVERY layer, which matches nothing.
+   */
+  beforeEach(async () => {
+    await seedProducts(tax, [
+      { name: 'Top Note Only', brand: tax.brands.Zara, top: [tax.notes.Vanilla] },
+      { name: 'Base Note Only', brand: tax.brands.Zara, base: [tax.notes.Vanilla] },
+      { name: 'No Vanilla', brand: tax.brands.Zara, top: [tax.notes.Rose] },
+    ]);
+  });
+
+  it('matches a note carried in ANY of the three layers', async () => {
+    const res = await get(
+      `/api/public/products?notesAny=${tax.notes.Vanilla}`
+    ).expect(200);
+    const names = (res.body as ListingBody).data.results.map((r) => r.name);
+    expect(names.sort()).toEqual(['Base Note Only', 'Top Note Only']);
+    expect((res.body as ListingBody).data.total).toBe(2);
+  });
+
+  it('ORs several notes within the flat list', async () => {
+    const res = await get(
+      `/api/public/products?notesAny=${tax.notes.Vanilla},${tax.notes.Rose}`
+    ).expect(200);
+    expect((res.body as ListingBody).data.total).toBe(3);
+  });
+
+  it('ANDs against the other facets', async () => {
+    const res = await get(
+      `/api/public/products?notesAny=${tax.notes.Vanilla}&brands=${tax.brands.Chanel}`
+    ).expect(200);
+    expect((res.body as ListingBody).data.total).toBe(0);
+  });
+
+  it('garbage ids degrade to "no filter" rather than erroring', async () => {
+    const res = await get('/api/public/products?notesAny=notanid').expect(200);
+    expect((res.body as ListingBody).data.total).toBe(9);
+  });
+
+  /**
+   * The counts endpoint has to honour `notesAny` too.
+   *
+   * If it ignored the note filter, the sidebar would count against a
+   * DIFFERENT product set than the grid shows — the counts would not
+   * reflect the selected note while the grid did. That mismatch is
+   * invisible in the response and obvious on the page.
+   */
+  it('the facet-counts endpoint applies the note filter as well', async () => {
+    const res = await get(
+      `/api/public/facet-counts?notesAny=${tax.notes.Vanilla}`
+    ).expect(200);
+    expect(res.body.data.total).toBe(2);
+  });
+});
+
 describe('Search relevance through HTTP', () => {
   it('case-insensitive and whitespace-tolerant', async () => {
     for (const q of ['sauvage', 'SAUVAGE', '  Sauvage  ']) {

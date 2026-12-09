@@ -45,6 +45,11 @@ const WRITABLE_SETTINGS_KEYS = [
   'heroPriceLabel',
   'heroPriceValue',
   'footerBlurb',
+  'announcementEnabled',
+  'announcementTitle',
+  'announcementBody',
+  'announcementLinkLabel',
+  'announcementLink',
 ] as const;
 
 /* ------------------------------------------------------------------
@@ -125,6 +130,25 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     (raw.footerBlurb as string)?.trim() ||
     'Authentic luxury perfume decants. Bangladesh’s favourite destination for genuine, hand-filled fragrances in considered sizes.';
 
+  /**
+   * The site-wide announcement.
+   *
+   * `announcementEnabled` is the master switch. It defaults to FALSE, so
+   * a store that never touches the announcement never sees the modal —
+   * the announcement is opt-in, not a site default.
+   *
+   * The copy is NOT given a fallback. A blank title or body with the
+   * switch on would render an empty modal, which is worse than no
+   * modal — so the storefront treats "enabled but empty" as "nothing to
+   * show" and skips it entirely.
+   */
+  const announcementEnabled = (raw.announcementEnabled as boolean) ?? false;
+  const announcementTitle = (raw.announcementTitle as string)?.trim() ?? '';
+  const announcementBody = (raw.announcementBody as string)?.trim() ?? '';
+  const announcementLinkLabel =
+    (raw.announcementLinkLabel as string)?.trim() ?? '';
+  const announcementLink = (raw.announcementLink as string)?.trim() ?? '';
+
   return {
     id: raw._id ? String(raw._id) : 'global',
     storeName: (raw.storeName as string) ?? 'First Sniffer',
@@ -185,6 +209,13 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     footer: {
       blurb: footerBlurb,
     },
+    announcement: {
+      enabled: announcementEnabled,
+      title: announcementTitle,
+      body: announcementBody,
+      linkLabel: announcementLinkLabel,
+      link: announcementLink,
+    },
     /* flat aliases (back-compat) */
     insideCtgCharge,
     outsideCtgCharge,
@@ -216,6 +247,11 @@ export function toPublicSettings(doc: unknown): PublicSettings {
     discountSubheadline,
     discountCtaLabel,
     footerBlurb,
+    announcementEnabled,
+    announcementTitle,
+    announcementBody,
+    announcementLinkLabel,
+    announcementLink,
     updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
     updatedAt: raw.updatedAt?.toISOString?.(),
   };

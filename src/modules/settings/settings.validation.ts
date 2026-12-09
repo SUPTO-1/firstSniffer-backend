@@ -111,6 +111,20 @@ export const updateSettingsSchema = z
 
     /* Footer content */
     footerBlurb: z.string().trim().min(1).max(400).optional(),
+
+    /**
+     * Site-wide announcement.
+     *
+     * The copy fields are allowed to be EMPTY — the admin may want to
+     * prepare the text before switching the announcement on. The
+     * storefront treats "enabled but empty" as "nothing to show".
+     */
+    announcementEnabled: z.coerce.boolean().optional(),
+    announcementTitle: z.string().trim().max(120).optional(),
+    announcementBody: z.string().trim().max(500).optional(),
+    announcementLinkLabel: z.string().trim().max(40).optional(),
+    /** Allow relative paths (`/products`) and full URLs. */
+    announcementLink: z.string().trim().max(500).optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
