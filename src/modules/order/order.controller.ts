@@ -102,8 +102,21 @@ export const resendConfirmation = asyncHandler(
      */
     const result = await resendOrderConfirmationEmail(req.params.id);
     if (!result.sent && result.reason === 'no-recipient') {
+      /**
+       * The reason travels in the error body as a structured entry so
+       * the dashboard can react to "there is no address" specifically,
+       * rather than matching on the message text (which is exactly the
+       * kind of coupling that breaks when a message is reworded).
+       *
+       * The admin dashboard shows the address this order will be sent to
+       * using the SAME rule the backend uses to resolve it — a guest
+       * order is addressed by its `guestInfo` snapshot, never by a
+       * linked account's address — so this case means the order really
+       * has no address at all.
+       */
       throw ApiError.badRequest(
-        'This order has no email address to send a confirmation to'
+        'This order has no email address to send a confirmation to',
+        [{ reason: 'no-recipient' }]
       );
     }
     return sendResponse(res, {

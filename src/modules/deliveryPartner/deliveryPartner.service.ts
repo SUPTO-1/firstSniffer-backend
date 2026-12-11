@@ -80,11 +80,28 @@ export function getRecommendedDeliveryPartner(): IDeliveryPartner | null {
  * When no id is sent (an admin entering an order by hand, an older
  * storefront payload), the recommended partner is used, so the order
  * still records a sensible courier.
+ *
+ * A PICKUP HAS NO PARTNER
+ * -----------------------
+ * A shipping option priced at ৳0 means the customer collects the parcel
+ * from the store — nobody carries it, so there is no courier to record.
+ * The storefront disables its Delivery Method picker for such an option
+ * and sends no id; the order then carries NO partner snapshot, so the
+ * admin order detail does not claim a courier delivered a pickup.
+ *
+ * `isPickup` is passed in rather than looked up here, because the
+ * shipping option is resolved by the caller — this module has no
+ * business querying the ShippingOption collection.
  */
 export function resolveDeliveryPartner(
-  deliveryPartnerId?: string
-): IDeliveryPartnerSnapshot {
+  deliveryPartnerId?: string,
+  isPickup = false
+): IDeliveryPartnerSnapshot | null {
   const partners = DELIVERY_PARTNERS;
+
+  /* A pickup is collected by the customer — no courier is involved, so
+   * no partner is recorded. The id is ignored even if one was sent. */
+  if (isPickup) return null;
 
   if (deliveryPartnerId) {
     const match = partners.find((p) => p.id === deliveryPartnerId);

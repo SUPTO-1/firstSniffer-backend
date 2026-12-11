@@ -254,11 +254,22 @@ export function buildPublicProductFilter(
   //   bound qualifies, so `$elemMatch` + `$gte` is correct.
   //
   //   maxPrice — "show me what I can afford." A decant shopper means the ENTRY
-  //   size, so the product qualifies only if its CHEAPEST variant is within
-  //   budget. Using `$lte` on any variant would let a ৳900/৳2,600 product slip
-  //   through a ৳1,000 slider just because a 3ml exists — showing someone a
-  //   ৳2,600 bottle under a "under ৳1,000" heading. `$elemMatch` + `$not/$elemMatch`
-  //   expresses "no variant exceeds the bound" without needing `$expr`.
+  //   size: a ৳250/৳1,200 product is a ৳250 purchase, because the 3ml is on
+  //   the shelf next to the 10ml. So the product qualifies when it has AT
+  //   LEAST ONE variant at or under the bound — `$elemMatch` + `$lte`.
+  //
+  //   WHY NOT "no variant may exceed the bound"
+  //   ----------------------------------------
+  //   That was the rule before, and it was wrong for a decant shop. A
+  //   product priced ৳190/৳700/৳1,250 has a variant over every small
+  //   ceiling, so a "৳250 – ৳500" band admitted NOTHING — the band the
+  //   shopper picked silently showed an empty grid. The shop's own price
+  //   spread is ৳190 – ৳3,100 with almost every product carrying a large
+  //   size, so a strict ceiling excluded nearly the whole catalogue.
+  //
+  //   The shopper's question is "can I buy a size in this window", not
+  //   "is every size in this window". A band therefore means: the product
+  //   carries a variant a shopper could actually pick inside the range.
   const min = coerceFiniteNumber(input.minPrice);
   const max = coerceFiniteNumber(input.maxPrice);
   const priceRange: { min?: number; max?: number } = {};
@@ -268,7 +279,7 @@ export function buildPublicProductFilter(
     and.push({ variants: { $elemMatch: { price: { $gte: min } } } });
   }
   if (max !== undefined) {
-    and.push({ variants: { $not: { $elemMatch: { price: { $gt: max } } } } });
+    and.push({ variants: { $elemMatch: { price: { $lte: max } } } });
   }
 
   if (and.length > 0) filter.$and = and;

@@ -513,6 +513,25 @@ export function buildOrderConfirmationEmail(payload: OrderEmailPayload): {
    *     they read at checkout.
    *
    *   - No advance — everything on delivery.
+   *
+   * AND, FOR THE FIRST TWO, A SECOND AXIS: DID THE CUSTOMER ALREADY
+   * PAY?
+   *
+   * A customer who typed a TrxID at checkout has ALREADY sent the
+   * money. Telling them "Send this amount through the payment method
+   * you selected" made them think they had to pay a second time — the
+   * email was asking for money they had already sent, and the amount
+   * quoted was the same one they had just paid.
+   *
+   * So when a TrxID is present the block switches to "we are checking
+   * it" and NEVER tells them to pay again. The remaining-on-delivery
+   * line stays, because that is genuinely still owing — but it is
+   * labelled as what happens LATER, not as a demand.
+   *
+   * The "if it did not go through" fallback is the safety net: if the
+   * TrxID turns out to be wrong or the money never arrived, the
+   * customer still has the account number and the amount in front of
+   * them, so they can send it without needing to ask us.
    */
   const advanceHeading = p.payFullAmount
     ? 'Full payment required'
@@ -524,18 +543,56 @@ export function buildOrderConfirmationEmail(payload: OrderEmailPayload): {
     ? `<p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:13px; line-height:21px; color:${BRAND.muted};">${escapeHtml(p.advanceOptionDescription)}</p>`
     : '';
 
+  /**
+   * TRUE when the customer already submitted payment evidence at
+   * checkout, so they have (claimed to have) paid.
+   */
+  const alreadyPaid = Boolean(p.transactionId && String(p.transactionId).trim());
+
+  /**
+   * WHEN THEY HAVE ALREADY PAID, THE HEADING IS A STATUS, NOT A DEMAND.
+   *
+   * "ADVANCE PAYMENT — 30% Advance (30%)" is an instruction to go and
+   * pay. Repeating it above "you do not need to pay this again" makes
+   * the email contradict itself, and the customer reads the heading
+   * first. So in the already-paid case the panel is titled
+   * "Advance payment received" and the option's own description
+   * ("Pay 30% now, rest on delivery") is DROPPED — it describes an
+   * action that has already happened.
+   */
+  const advanceHeadingText = alreadyPaid
+    ? p.payFullAmount
+      ? 'Full payment received'
+      : 'Advance payment received'
+    : advanceHeading;
+
+  const advanceDescriptionText = alreadyPaid ? '' : advanceDescription;
+
   const advanceBlock = p.advanceRequired
     ? panel(
-        `${label(advanceHeading)}
+        `${label(advanceHeadingText)}
          <p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:20px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(formatBDT(p.advanceAmount))}</p>
-         ${advanceDescription}
-         <p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:14px; line-height:22px; color:#333333;">Send this amount through the payment method you selected, then submit the sender mobile number and transaction ID so we can verify it.</p>
+         ${advanceDescriptionText}
+         ${
+           alreadyPaid
+             ? `<p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:14px; line-height:22px; color:#333333;">We have received your payment details and our team is verifying them now. <strong>You do not need to pay this again</strong> — we will confirm by email once the payment is verified.</p>`
+             : `<p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:14px; line-height:22px; color:#333333;">Send this amount through the payment method you selected, then submit the sender mobile number and transaction ID so we can verify it.</p>`
+         }
          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
            <tr>
              <td style="padding:8px 0; border-top:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">${p.payFullAmount ? 'Due on delivery' : 'Remaining on delivery'}</td>
              <td align="right" style="padding:8px 0; border-top:1px solid ${BRAND.line}; font-family:Arial,Helvetica,sans-serif; font-size:15px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(formatBDT(p.remainingOnDelivery))}</td>
            </tr>
-         </table>`
+         </table>
+         ${
+           alreadyPaid
+             ? `<p style="margin:8px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; line-height:21px; color:${BRAND.muted};">${
+                 p.payFullAmount
+                   ? 'Nothing further is due on delivery.'
+                   : 'This balance is collected when your order is delivered.'
+             }</p>`
+             : ''
+         }`
       )
     : panel(
         `${label('Payment on delivery')}
@@ -544,10 +601,21 @@ export function buildOrderConfirmationEmail(payload: OrderEmailPayload): {
       );
 
   /* ----- The account the customer sends money to ----- */
+  /**
+   * WHEN THE CUSTOMER HAS ALREADY PAID, THIS IS NOT A DEMAND — it is a
+   * safety net. The heading changes from "Send payment to" to
+   * "If your payment did not go through" so the account number is
+   * still in front of them without telling them to pay a second time.
+   */
   const accountBlock =
     p.paymentMethodName && (p.paymentAccountNumber || p.paymentInstructions?.length)
       ? panel(
-          `${label('Send payment to')}
+          `${label(alreadyPaid ? 'If your payment did not go through' : 'Send payment to')}
+           ${
+             alreadyPaid
+               ? `<p style="margin:0 0 12px; font-family:Arial,Helvetica,sans-serif; font-size:13px; line-height:21px; color:${BRAND.muted};">If the payment we received is not showing on your side, reply to this email and we will check it — or you can send the amount below to the same account.</p>`
+               : ''
+           }
            <p style="margin:0 0 4px; font-family:Georgia,'Times New Roman',serif; font-size:18px; color:${BRAND.ink};">${escapeHtml(p.paymentMethodName)}</p>
            ${p.paymentAccountNumber ? `<p style="margin:0; font-family:'Courier New',Courier,monospace; font-size:16px; font-weight:bold; color:${BRAND.ink};">${escapeHtml(p.paymentAccountNumber)}</p>` : ''}
            ${p.paymentAccountName ? `<p style="margin:4px 0 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">${escapeHtml(p.paymentAccountName)}</p>` : ''}
@@ -567,7 +635,7 @@ export function buildOrderConfirmationEmail(payload: OrderEmailPayload): {
   const evidenceBlock =
     p.senderMobile || p.transactionId
       ? panel(
-          `${label('Your payment details')}
+          `${label(alreadyPaid ? 'Payment details you submitted' : 'Your payment details')}
            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
              ${
                p.senderMobile
@@ -663,19 +731,45 @@ ${paragraph(
     '',
     p.advanceRequired
       ? [
-          p.payFullAmount
-            ? `FULL PAYMENT REQUIRED: ${formatBDT(p.advanceAmount)}`
-            : p.advanceOptionName
-              ? `ADVANCE PAYMENT — ${p.advanceOptionName} (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}`
-              : `ADVANCE PAYMENT (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}`,
-          ...(p.advanceOptionDescription ? [p.advanceOptionDescription] : []),
+          alreadyPaid
+            ? p.payFullAmount
+              ? `FULL PAYMENT RECEIVED: ${formatBDT(p.advanceAmount)}`
+              : `ADVANCE PAYMENT RECEIVED: ${formatBDT(p.advanceAmount)}`
+            : p.payFullAmount
+              ? `FULL PAYMENT REQUIRED: ${formatBDT(p.advanceAmount)}`
+              : p.advanceOptionName
+                ? `ADVANCE PAYMENT — ${p.advanceOptionName} (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}`
+                : `ADVANCE PAYMENT (${p.advancePercent}%): ${formatBDT(p.advanceAmount)}`,
+          ...(!alreadyPaid && p.advanceOptionDescription ? [p.advanceOptionDescription] : []),
+          ...(alreadyPaid
+            ? [
+                'We have received your payment details and our team is verifying them now.',
+                'You do not need to pay this again — we will confirm by email once the payment is verified.',
+              ]
+            : [
+                'Send this amount through the payment method you selected, then submit the sender mobile number and transaction ID so we can verify it.',
+              ]),
           `${p.payFullAmount ? 'Due on delivery' : 'Remaining on delivery'}: ${formatBDT(p.remainingOnDelivery)}`,
+          ...(alreadyPaid
+            ? [
+                p.payFullAmount
+                  ? 'Nothing further is due on delivery.'
+                  : 'This balance is collected when your order is delivered.',
+              ]
+            : []),
         ].join('\n')
       : `PAYMENT ON DELIVERY: ${formatBDT(p.total)}`,
     ...(p.paymentMethodName
       ? [
           '',
-          `SEND PAYMENT TO — ${p.paymentMethodName}`,
+          alreadyPaid
+            ? `IF YOUR PAYMENT DID NOT GO THROUGH — ${p.paymentMethodName}`
+            : `SEND PAYMENT TO — ${p.paymentMethodName}`,
+          ...(alreadyPaid
+            ? [
+                'If the payment we received is not showing on your side, reply to this email and we will check it — or you can send the amount below to the same account.',
+              ]
+            : []),
           ...(p.paymentAccountNumber ? [`Account: ${p.paymentAccountNumber}`] : []),
           ...(p.paymentAccountName ? [`Name: ${p.paymentAccountName}`] : []),
           ...(p.paymentInstructions?.length

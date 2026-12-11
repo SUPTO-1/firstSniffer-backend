@@ -45,6 +45,34 @@ export function toAdminShippingOption(
 const NOT_THE_MARKER = { isSeedMarker: { $ne: true } };
 
 /**
+ * IS THIS SHIPPING OPTION A PICKUP?
+ *
+ * A shipping option that charges NOTHING for delivery means the customer
+ * collects the parcel from the store themselves — the admin configures it
+ * as "Store pickup" with a price of 0.
+ *
+ * No courier carries a pickup, so the checkout disables its Delivery
+ * Method picker for such an option and the order records NO delivery
+ * partner. The storefront mirrors this rule in
+ * `frontend/src/lib/shippingOptions.ts` (`isPickupOption`) — the two must
+ * agree, or the customer would be asked to choose a courier for an order
+ * that has none.
+ *
+ * WHY THE PRICE IS THE SIGNAL
+ * ---------------------------
+ * The admin sets the price in Admin > Shipping Options, and 0 is the only
+ * value that means "the customer comes to us". A delivery option that
+ * happens to be free (a promotional "free delivery") still ships TO the
+ * customer, so it keeps its courier.
+ */
+export function isPickupShippingOption(
+  option: { price?: number | null } | null | undefined
+): boolean {
+  if (!option) return false;
+  return Number(option.price) === 0;
+}
+
+/**
  * Every shipping option, active or not. Admin-only use — the storefront
  * must never see an inactive option.
  */
