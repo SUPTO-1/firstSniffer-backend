@@ -17,7 +17,10 @@ import { findCompatibleAtomizerSize } from '../atomizer/atomizerCompatibility';
 import type { IAtomizerSize } from '../atomizer/atomizer.interface';
 import { Settings } from '../settings/settings.model';
 import { ShippingOption } from '../shippingOption/shippingOption.model';
-import { ensureDefaultShippingOptions } from '../shippingOption/shippingOption.service';
+import {
+  ensureDefaultShippingOptions,
+  isPickupShippingOption,
+} from '../shippingOption/shippingOption.service';
 import { AdvanceOption } from '../advanceOption/advanceOption.model';
 import { getFirstActiveAdvanceOption } from '../advanceOption/advanceOption.service';
 import type { PublicAdvanceOption } from '../advanceOption/advanceOption.interface';
@@ -505,8 +508,11 @@ export interface CalculateOutput {
    * partner list. Carried out of the calculator so the order-creation
    * path can FREEZE it onto the order as a snapshot — a later change
    * to the list in the code must not rewrite an existing order.
+   *
+   * `null` for a PICKUP (a shipping option priced at ৳0): the customer
+   * collects the parcel themselves, so no courier is involved.
    */
-  deliveryPartner: IDeliveryPartnerSnapshot;
+  deliveryPartner: IDeliveryPartnerSnapshot | null;
   items: (PublicOrderItem & { availableMl: number; inStock: boolean })[];
   combos: (PublicOrderCombo & { inStock: boolean })[];
   coupon?: {
@@ -659,8 +665,15 @@ export async function calculateOrder(input: CalculateInput): Promise<CalculateOu
    * The partner NEVER affects the price. It is WHO carries the parcel,
    * not WHAT it costs; the charge comes from the shipping option
    * above. Choosing Pathao over CarryBee does not change the total.
+   *
+   * A PICKUP (a shipping option priced at ৳0) has NO courier — the
+   * customer collects the parcel themselves, so no partner is recorded
+   * on the order.
    */
-  const deliveryPartner = resolveDeliveryPartner(input.deliveryPartnerId);
+  const deliveryPartner = resolveDeliveryPartner(
+    input.deliveryPartnerId,
+    isPickupShippingOption(shippingOption)
+  );
 
   /* ----- Resolve items ----- */
   const productIds = input.items.map((i) => i.product);

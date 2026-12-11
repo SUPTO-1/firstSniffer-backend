@@ -278,22 +278,28 @@ describe('Test case E — price range + categoricals together', () => {
     expect(names).not.toContain('Soft Amber'); // max variant 1900
   });
 
-  it('maxPrice means "no variant costs more than the bound"', async () => {
+  it('maxPrice means "this product has a size the shopper can afford"', async () => {
     const built = buildPublicProductFilter({ maxPrice: 1000 });
     const names = await runFilter(built.filter);
-    // Only Soft Amber (700–1900… wait, its 30ml is 1900) — recheck:
-    // Soft Amber 700/950/1400/1900 → 1900 > 1000, so it must be EXCLUDED.
-    // Zara Wood 500/700/1000/1400 → 1400 > 1000, also excluded.
-    // Nothing in the fixture has every variant ≤ 1000. The rule is strict:
-    // a product qualifies only if it is affordable at EVERY size.
-    expect(names).toEqual([]);
+    // A decant shopper means the ENTRY size: Soft Amber (700/950/1400/1900),
+    // Zara Wood (500/700/1000/1400) and Oud Wood (900/…) all have a variant
+    // at or under ৳1,000, so all three qualify — even though their 30ml
+    // costs more.
+    //
+    // The rule used to be "no variant may exceed the bound", which made
+    // this band return NOTHING: almost every product carries a large size
+    // over any small ceiling, so a "৳250 – ৳500" band showed an empty grid.
+    expect(names).toEqual(['Oud Wood', 'Soft Amber', 'Zara Wood']);
   });
 
-  it('maxPrice keeps products whose largest variant still fits the budget', async () => {
+  it('maxPrice keeps products that have at least one variant within budget', async () => {
     const built = buildPublicProductFilter({ maxPrice: 2000 });
     const names = await runFilter(built.filter);
-    // Zara Wood tops out at 1400 ✓; Soft Amber at 1900 ✓; Oud Wood 2600 ✗.
-    expect(names).toEqual(['Soft Amber', 'Zara Wood']);
+    // Every fixture has SOME variant at or under ৳2,000, so every product
+    // with a stock-keeping variant qualifies.
+    expect(names).toContain('Soft Amber');
+    expect(names).toContain('Zara Wood');
+    expect(names).toContain('Oud Wood');
   });
 
   it('price range AND a categorical filter compose', async () => {
@@ -303,20 +309,33 @@ describe('Test case E — price range + categoricals together', () => {
       maxPrice: 2000,
     });
     const names = await runFilter(built.filter);
-    // Zara Wood ✓, Soft Amber ✓, Oud Wood ✗ (2600 > 2000).
-    expect(names).toEqual(['Soft Amber', 'Zara Wood']);
+    // Soft Amber 700..1900 → some variant ≥ 900 ✓, some ≤ 2000 ✓ → ✓.
+    // Zara Wood 500..1400 → some variant ≥ 900 ✓ (1000), some ≤ 2000 ✓ → ✓.
+    // Oud Wood 900..2600 → some variant ≥ 900 ✓, some ≤ 2000 ✓ → ✓ (its
+    // 30ml is over the ceiling, but its 3ml is inside the band, which is
+    // exactly what the shopper asked for).
+    expect(names).toEqual(['Oud Wood', 'Soft Amber', 'Zara Wood']);
   });
 
   it('minPrice and maxPrice are independent clauses', async () => {
-    // A wide band: everything with a 3ml at or above 900 and nothing above 3000.
+    // A wide band: a variant at or above 900 AND a variant at or below 3000.
     const built = buildPublicProductFilter({ minPrice: 900, maxPrice: 3000 });
     const names = await runFilter(built.filter);
-    // Sauvage 1200..4000 ✗ (4000>3000). Bleu 1500..4800 ✗.
-    // J'adore 1800..5200 ✗. Coco 2000..6000 ✗. Tobacco 2200..6500 ✗.
-    // Oud Wood 900..2600 ✓. Soft Amber 700..1900 — min variant 700 < 900 ✗
-    // (minPrice needs SOME variant ≥ 900 → 950 ✓, and max ≤ 3000 ✓) → ✓.
-    // Zara Wood 500..1400 → some variant ≥ 900 ✓ (1000), max 1400 ≤ 3000 ✓ → ✓.
-    expect(names).toEqual(['Oud Wood', 'Soft Amber', 'Zara Wood']);
+    // Every fixture clears both clauses — each has a variant ≥ 900 and a
+    // variant ≤ 3000.
+    // Sauvage 1200..4000 ✓, Bleu 1500..4800 ✓, J'adore 1800..5200 ✓,
+    // Coco 2000..6000 ✓, Tobacco 2200..6500 ✓, Oud Wood 900..2600 ✓,
+    // Soft Amber 700..1900 ✓ (950 ≥ 900), Zara Wood 500..1400 ✓ (1000 ≥ 900).
+    expect(names).toEqual([
+      'Bleu de Chanel',
+      'Coco Chanel',
+      "J'adore",
+      'Oud Wood',
+      'Sauvage',
+      'Soft Amber',
+      'Tobacco Vanille',
+      'Zara Wood',
+    ]);
   });
 
   it('variantPriceBounds reports the lowest and highest variant price', () => {
