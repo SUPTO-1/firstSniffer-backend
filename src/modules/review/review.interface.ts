@@ -58,7 +58,8 @@ export interface PublicReview {
   size?: string | null;
   /**
    * NULLABLE — a global review may have no customer. The public API then
-   * renders the author as "Verified Customer".
+   * renders the author as "Verified Customer" (the fallback for a review
+   * with no name to show).
    */
   customer: { id: string; name: string } | null;
   rating: number;

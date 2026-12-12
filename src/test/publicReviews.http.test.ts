@@ -26,13 +26,15 @@ import mongoose from 'mongoose';
  *
  *   - approved + active reviews ARE served publicly
  *   - pending / rejected / inactive reviews are NOT
- *   - the reviewer's identity is never leaked (no id, no email)
+ *   - the reviewer is shown by NAME, but their identity is never leaked
+ *     (no id, no email, no phone)
  *   - a review whose product is gone is dropped, not shown as an orphan
  *
  * They also cover the GLOBAL reviews — the Facebook/WhatsApp ones — which
  * are the landing-page grid:
  *
- *   - a global review may have NO customer (it shows as "Verified Customer")
+ *   - a global review may have NO customer (it falls back to
+ *     "Verified Customer")
  *   - a global review may have only a comment, or only a photo, or both
  *   - a global review with NEITHER is refused at the database level
  *   - a global review never leaks an id or an email
@@ -195,6 +197,25 @@ describe('GET /api/public/reviews — the storefront review feed', () => {
     expect(data[0].product?.brandName).toBe('Dior');
   });
 
+  it('shows the customer NAME as the author of a product review', async () => {
+    /**
+     * The review card used to read "Verified Customer" on every product
+     * review. It now shows the customer's own name — the anonymous label
+     * is only the fallback for a review with no name to show.
+     */
+    const review = await makeReview();
+    const reviewerName =
+      (await User.findById(review.customer).select('name').lean().exec())?.name ?? '';
+
+    expect(reviewerName).toBeTruthy();
+
+    const res = await request(app).get('/api/public/reviews').expect(200);
+
+    const data = res.body.data as PublicReviewRow[];
+    expect(data).toHaveLength(1);
+    expect(data[0].author).toBe(reviewerName);
+  });
+
   it('HIDES pending and rejected reviews — moderation still applies', async () => {
     await makeReview({ title: 'Approved one' });
     await makeReview({
@@ -221,8 +242,18 @@ describe('GET /api/public/reviews — the storefront review feed', () => {
     expect(res.body.data as PublicReviewRow[]).toHaveLength(0);
   });
 
-  it('NEVER leaks the reviewer identity — no id, no email, no name', async () => {
-    await makeReview();
+  it('shows the reviewer NAME but NEVER leaks their id, email or phone', async () => {
+    /**
+     * The storefront shows the customer's CHOSEN NAME — a wall of
+     * "Verified Customer" reads as fake, and the customer signed in to
+     * post the review.
+     *
+     * The identity behind the name is still private: no Mongo id, no
+     * email, no phone.
+     */
+    const review = await makeReview();
+    const reviewerName =
+      (await User.findById(review.customer).select('name').lean().exec())?.name ?? '';
 
     const res = await request(app).get('/api/public/reviews').expect(200);
     const raw = JSON.stringify(res.body.data);
@@ -233,7 +264,8 @@ describe('GET /api/public/reviews — the storefront review feed', () => {
     expect(raw).not.toContain('Real Customer Name');
 
     const row = (res.body.data as PublicReviewRow[])[0];
-    expect(row.author).toBe('Verified Customer');
+    expect(row.author).toBe(reviewerName);
+    expect(row.author).not.toBe('Verified Customer');
     expect(row.verified).toBe(true);
   });
 
@@ -358,13 +390,21 @@ describe('GET /api/public/reviews?kind=global — the landing-page grid', () => 
     expect(data[0].author).toBe('Verified Customer');
   });
 
-  it('serves a COMMENT-ONLY global review — no photo needed', async () => {
-    await makeGlobalReview({
-      customer: null,
-      title: '',
-      comment: 'The seller was very helpful on WhatsApp.',
-      images: [],
+  it('falls back to "Verified Customer" when the customer is GONE', async () => {
+    /**
+     * The review outlives the customer: an admin attached a buyer who
+     * later had their account removed. The review is still valid, but
+     * there is no name left to show — so the anonymous fallback applies.
+     */
+    const named = await User.create({
+      name: 'Deleted Buyer',
+      email: `deleted-${Date.now()}@example.com`,
+      mobile: '01700000009',
+      password: 'hashed-password',
     });
+    await makeGlobalReview({ customer: named._id });
+
+    await User.findByIdAndDelete(named._id);
 
     const res = await request(app)
       .get('/api/public/reviews?kind=global')
@@ -372,9 +412,23 @@ describe('GET /api/public/reviews?kind=global — the landing-page grid', () => 
 
     const data = res.body.data as PublicReviewRow[];
     expect(data).toHaveLength(1);
-    expect(data[0].comment).toContain('very helpful');
-    expect(data[0].title).toBe('');
-    expect(data[0].images).toHaveLength(0);
+    expect(data[0].author).toBe('Verified Customer');
+  });
+
+  it('REFUSES a COMMENT-ONLY global review — a photo is required', async () => {
+    /**
+     * A global review is PHOTO-ONLY. The landing-page card shows the
+     * photo and nothing else, so a comment with no photo cannot be
+     * displayed at all — it must never reach the database.
+     */
+    await expect(
+      makeGlobalReview({
+        customer: null,
+        title: '',
+        comment: 'The seller was very helpful on WhatsApp.',
+        images: [],
+      })
+    ).rejects.toThrow(/photo is required/i);
   });
 
   it('serves an IMAGE-ONLY global review — no comment needed', async () => {
@@ -399,7 +453,7 @@ describe('GET /api/public/reviews?kind=global — the landing-page grid', () => 
   it('REFUSES a global review with neither a comment nor a photo', async () => {
     await expect(
       makeGlobalReview({ customer: null, title: '', comment: '', images: [] })
-    ).rejects.toThrow(/comment, a photo, or both/i);
+    ).rejects.toThrow(/photo is required/i);
   });
 
   it('NEVER leaks the reviewer identity of a global review', async () => {

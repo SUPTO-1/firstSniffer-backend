@@ -107,8 +107,8 @@ export const listPublicReviews = asyncHandler(
 
     /**
      * Batch-load the authors' display names. The customer chose to sign in
-     * to post a global review, so showing their name is legitimate — and a
-     * photo gallery full of "Verified Customer" reads as fake.
+     * to post the review, so showing their name is legitimate — and a photo
+     * gallery full of "Verified Customer" reads as fake.
      */
     const customerIds = [
       ...new Set(rows.map((r) => String((r as { customer?: unknown }).customer ?? ''))),
@@ -135,16 +135,21 @@ export const listPublicReviews = asyncHandler(
         const images = (raw.images as Array<{ url?: string }> | undefined) ?? [];
 
         /**
-         * The author name, with a graceful fallback. For a product review we
-         * keep the anonymous default (the storefront has always shown
-         * "Verified Customer" there); for a global review the customer's
-         * chosen name is shown.
+         * The author name, with a graceful fallback.
+         *
+         * The customer's CHOSEN name is shown whenever there is one — a
+         * wall of "Verified Customer" reads as fake, and the customer
+         * signed in to post the review, so naming them is legitimate.
+         * "Verified Customer" is only the fallback for a review with NO
+         * customer (an admin recording a WhatsApp testimonial) or one whose
+         * customer has no name on file.
+         *
+         * This applies to BOTH kinds: a product review's customer comes
+         * from the order, and a global review's may be attached by the
+         * admin or left empty.
          */
         const customerName = nameById.get(String(raw.customer ?? '')) ?? '';
-        const author =
-          kind === 'global'
-            ? customerName || 'Verified Customer'
-            : 'Verified Customer';
+        const author = customerName.trim() || 'Verified Customer';
 
         const base = {
           id: String(raw._id ?? ''),
@@ -170,14 +175,11 @@ export const listPublicReviews = asyncHandler(
           /**
            * A global review has no product — no join, no orphan-drop.
            *
-           * But it must have SOMETHING to show: a comment, a photo, or
-           * both. A legacy or hand-edited row with neither would render
-           * as an empty card on the landing page, so it is dropped here
-           * as well as at write time.
+           * But it must have a PHOTO: that is what the landing-page card
+           * shows. A legacy or hand-edited row without one would render as
+           * an empty card, so it is dropped here as well as at write time.
            */
-          const hasComment = base.comment.trim().length > 0;
-          const hasImage = base.images.length > 0;
-          if (!hasComment && !hasImage) return null;
+          if (base.images.length === 0) return null;
 
           return base;
         }

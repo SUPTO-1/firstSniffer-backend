@@ -210,17 +210,20 @@ export async function createReview(input: CreateReviewInput): Promise<PublicRevi
     dedupeKey = buildGlobalReviewDedupeKey(customerId);
 
     /**
-     * The "comment OR photo" rule.
+     * The "photo required" rule.
      *
-     * A global review has to carry SOMETHING to show. The HTTP layer
-     * (zod) already checks this, but the service is the last line of
-     * defence for any non-HTTP caller.
+     * A global review IS a photo — the landing-page card shows the
+     * customer's picture, not a paragraph. The title and comment are
+     * optional extras on top of it.
+     *
+     * The HTTP layer (zod) already checks this, but the service is the
+     * last line of defence for any non-HTTP caller.
      */
     const comment = String(input.comment ?? '').trim();
     const images = input.images ?? [];
     const hasImage = images.some((i) => i && (i.url || i.fileId));
-    if (!comment && !hasImage) {
-      throw ApiError.badRequest('Add a comment, a photo, or both');
+    if (!hasImage) {
+      throw ApiError.badRequest('A photo is required');
     }
   } else {
     if (!input.product || !input.order || !input.size) {
@@ -543,23 +546,20 @@ export async function updateReview(
   }
 
   /**
-   * The "comment OR photo" rule, evaluated against the MERGED document.
+   * The "photo required" rule, evaluated against the MERGED document.
    *
    * ⚠️ The `pre('validate')` model hook does NOT run on
    * `findOneAndUpdate` — `runValidators: true` only runs the per-path
    * validators. So the rule has to be enforced here, or an admin could
-   * clear both the comment and the photos and leave an empty card.
+   * clear the photos and leave an empty card.
    */
   if (existing.kind === 'global') {
-    const nextComment =
-      'comment' in set ? String(set.comment ?? '') : String(existing.comment ?? '');
     const nextImages = Array.isArray(set.images)
       ? (set.images as { url?: string; fileId?: string }[])
       : ((existing.images ?? []) as { url?: string; fileId?: string }[]);
-    const hasComment = nextComment.trim().length > 0;
     const hasImage = nextImages.some((i) => i && (i.url || i.fileId));
-    if (!hasComment && !hasImage) {
-      throw ApiError.badRequest('Add a comment, a photo, or both');
+    if (!hasImage) {
+      throw ApiError.badRequest('A photo is required');
     }
   }
 

@@ -42,7 +42,29 @@ let adminToken: string;
 beforeAll(async () => {
   await connectTestDb();
   app = createApp();
+});
 
+afterAll(async () => {
+  await disconnectTestDb();
+});
+
+beforeEach(async () => {
+  await clearTestDb();
+
+  /**
+   * The admin is seeded HERE, not in `beforeAll`, and that matters.
+   *
+   * `clearTestDb()` truncates the collections at the START of each test,
+   * but never at the end of a file — so whatever the PREVIOUS test file
+   * left behind is still in the database when this file's `beforeAll`
+   * runs. Seeding `admin@example.com` there collided with the previous
+   * file's admin row (E11000 on the unique `email_1` index) whenever
+   * this file did not run first.
+   *
+   * Seeding inside `beforeEach` puts the insert AFTER the truncation, so
+   * the collection is guaranteed empty at that moment. The token is
+   * re-minted with the new admin's id for the same reason.
+   */
   const admin = await User.create({
     name: 'Test Admin',
     email: 'admin@example.com',
@@ -60,14 +82,6 @@ beforeAll(async () => {
     email: admin.email ?? undefined,
     role: 'admin',
   });
-});
-
-afterAll(async () => {
-  await disconnectTestDb();
-});
-
-beforeEach(async () => {
-  await clearTestDb();
 });
 
 /* ==================================================================
