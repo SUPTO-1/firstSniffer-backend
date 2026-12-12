@@ -204,7 +204,21 @@ describe('buildOrderConfirmationEmail', () => {
   });
 
   it('shows the advance amount, percentage and remaining-on-delivery', () => {
-    const email = buildOrderConfirmationEmail(base);
+    /**
+     * NO payment evidence — so the customer has NOT paid yet, and the
+     * email must ASK for the advance.
+     *
+     * The shared `base` fixture carries a transaction id, which makes it
+     * a PAID order: the template then says "ADVANCE PAYMENT RECEIVED"
+     * and "you do not need to pay this again" instead of demanding the
+     * money. Both wordings are correct — for different orders — so this
+     * test has to ask for the unpaid one explicitly.
+     */
+    const email = buildOrderConfirmationEmail({
+      ...base,
+      senderMobile: null,
+      transactionId: null,
+    });
     expect(email.text).toContain('ADVANCE PAYMENT (30%): ৳690');
     expect(email.text).toContain('Remaining on delivery: ৳1,610');
     expect(email.html).toContain('Advance payment (30%)');
@@ -224,7 +238,18 @@ describe('buildOrderConfirmationEmail', () => {
   });
 
   it('includes the payment method, account number and admin instructions', () => {
-    const email = buildOrderConfirmationEmail(base);
+    /**
+     * NO payment evidence — the customer has not paid, so the email must
+     * still TELL THEM WHERE TO SEND THE MONEY. (See the note on the
+     * advance test above: the shared `base` fixture is a PAID order, and
+     * a paid order's account details are a fallback rather than a
+     * demand.)
+     */
+    const email = buildOrderConfirmationEmail({
+      ...base,
+      senderMobile: null,
+      transactionId: null,
+    });
     expect(email.text).toContain('SEND PAYMENT TO — bKash');
     expect(email.text).toContain('Account: 01700000000');
     expect(email.text).toContain('Send to the personal number');
@@ -235,6 +260,20 @@ describe('buildOrderConfirmationEmail', () => {
     const email = buildOrderConfirmationEmail(base);
     expect(email.text).toContain('Sender mobile: 01800000000');
     expect(email.text).toContain('Transaction ID: TXN12345');
+  });
+
+  it('tells a customer who ALREADY PAID that they need not pay again', () => {
+    /**
+     * The `base` fixture carries a transaction id, so it is a PAID
+     * order. The email must say the advance was RECEIVED and must NOT
+     * demand the money again — telling a customer who paid to pay twice
+     * is the bug this wording exists to prevent.
+     */
+    const email = buildOrderConfirmationEmail(base);
+    expect(email.text).toContain('ADVANCE PAYMENT RECEIVED: ৳690');
+    expect(email.text).toContain('You do not need to pay this again');
+    expect(email.text).toContain('Remaining on delivery: ৳1,610');
+    expect(email.text).not.toContain('ADVANCE PAYMENT (30%)');
   });
 
   it('omits the payment-evidence block when nothing was submitted', () => {

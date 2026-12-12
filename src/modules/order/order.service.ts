@@ -1425,8 +1425,14 @@ export async function createOrder(
     paymentMethod?: string;
     couponCode?: string;
     notes?: string;
-    /** Payment evidence (sender mobile + TrxID) supplied at checkout. */
-    paymentDetails?: { senderMobile: string; transactionId: string };
+    /**
+     * Payment evidence (sender mobile + TrxID) supplied at checkout.
+     *
+     * `senderMobile` is optional because a BANK TRANSFER has no sender
+     * mobile — the customer supplies the bank's reference number alone,
+     * which rides in `transactionId`.
+     */
+    paymentDetails?: { senderMobile?: string; transactionId: string };
     /** Client idempotency key — a retry with the same key returns the original order. */
     idempotencyKey?: string | null;
   },

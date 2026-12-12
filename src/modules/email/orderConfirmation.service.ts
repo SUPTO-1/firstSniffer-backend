@@ -181,6 +181,7 @@ export function buildOrderEmailPayload(
       advanceOptionName: snapshot?.advanceOptionName ?? null,
       advanceOptionDescription: snapshot?.advanceOptionDescription ?? null,
       paymentMethodName: snapshot?.methodName ?? null,
+      paymentMethodType: snapshot?.methodType ?? null,
       paymentInstructions: snapshot?.instructions ?? [],
       paymentAccountNumber: snapshot?.accountNumber ?? null,
       paymentAccountName: snapshot?.accountName ?? null,

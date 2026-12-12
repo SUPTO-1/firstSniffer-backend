@@ -87,6 +87,27 @@ export function formatDate(value: Date | string | undefined | null): string {
   });
 }
 
+/* ------------------------------------------------------------------
+ *  Payment evidence labels
+ * ------------------------------------------------------------------ */
+
+/**
+ * What the customer's payment reference is CALLED.
+ *
+ * A bank transfer is identified by a REFERENCE NUMBER, not a transaction
+ * id — the money moves from a bank account, there is no sender mobile to
+ * quote, and the bank stamps its own reference on the transfer. So the
+ * label has to follow the payment method, or the customer is asked for a
+ * "TrxID" that does not exist for a bank payment.
+ *
+ * Every method other than a bank transfer keeps the original wording.
+ */
+export function paymentReferenceLabel(
+  paymentMethodType?: string | null
+): string {
+  return paymentMethodType === 'bank' ? 'Reference Number' : 'Transaction ID';
+}
+
 /**
  * The bottle (atomizer) an order line ships in, as an HTML line.
  *
@@ -426,6 +447,14 @@ export interface OrderEmailPayload {
   /** The advance option's description at order time. */
   advanceOptionDescription?: string | null;
   paymentMethodName?: string | null;
+  /**
+   * The payment method's TYPE at order time ('bkash' | 'bank' | ...).
+   *
+   * A bank transfer is identified by a REFERENCE NUMBER, not a TrxID, and
+   * it has no sender mobile at all — so the label the customer reads has
+   * to follow the method, not the field name.
+   */
+  paymentMethodType?: string | null;
   /** Admin-authored instructions for the selected payment method. */
   paymentInstructions?: string[];
   /** The payment method's account number (bKash/Nagad wallet). */
@@ -644,7 +673,9 @@ export function buildOrderConfirmationEmail(payload: OrderEmailPayload): {
              }
              ${
                p.transactionId
-                 ? `<tr><td style="padding:6px 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Transaction ID</td><td align="right" style="padding:6px 0; font-family:'Courier New',Courier,monospace; font-size:13px; color:${BRAND.ink};">${escapeHtml(p.transactionId)}</td></tr>`
+                 ? `<tr><td style="padding:6px 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">${escapeHtml(
+                     paymentReferenceLabel(p.paymentMethodType)
+                   )}</td><td align="right" style="padding:6px 0; font-family:'Courier New',Courier,monospace; font-size:13px; color:${BRAND.ink};">${escapeHtml(p.transactionId)}</td></tr>`
                  : ''
              }
            </table>`
@@ -782,7 +813,9 @@ ${paragraph(
           '',
           'YOUR PAYMENT DETAILS',
           ...(p.senderMobile ? [`Sender mobile: ${p.senderMobile}`] : []),
-          ...(p.transactionId ? [`Transaction ID: ${p.transactionId}`] : []),
+          ...(p.transactionId
+            ? [`${paymentReferenceLabel(p.paymentMethodType)}: ${p.transactionId}`]
+            : []),
         ]
       : []),
     '',
@@ -834,6 +867,14 @@ export interface AdminNewOrderEmailPayload {
   total: number;
   /** The payment method the customer chose. */
   paymentMethodName?: string | null;
+  /**
+   * The payment method's TYPE at order time ('bkash' | 'bank' | ...).
+   *
+   * A bank transfer is identified by a REFERENCE NUMBER, not a TrxID, and
+   * it has no sender mobile at all — so the label the admin reads has to
+   * follow the method, not the field name.
+   */
+  paymentMethodType?: string | null;
   /** Whether an advance is due now. */
   advanceRequired: boolean;
   advancePercent: number;
@@ -956,7 +997,9 @@ export function buildAdminNewOrderEmail(payload: AdminNewOrderEmailPayload): {
              }
              ${
                p.transactionId
-                 ? `<tr><td style="padding:6px 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">Transaction ID</td><td align="right" style="padding:6px 0; font-family:'Courier New',Courier,monospace; font-size:13px; color:${BRAND.ink};">${escapeHtml(p.transactionId)}</td></tr>`
+                 ? `<tr><td style="padding:6px 0; font-family:Arial,Helvetica,sans-serif; font-size:13px; color:${BRAND.muted};">${escapeHtml(
+                     paymentReferenceLabel(p.paymentMethodType)
+                   )}</td><td align="right" style="padding:6px 0; font-family:'Courier New',Courier,monospace; font-size:13px; color:${BRAND.ink};">${escapeHtml(p.transactionId)}</td></tr>`
                  : ''
              }
            </table>`
@@ -1058,7 +1101,9 @@ ${addressBlock}`;
           '',
           'PAYMENT EVIDENCE TO VERIFY',
           ...(p.senderMobile ? [`Sender mobile: ${p.senderMobile}`] : []),
-          ...(p.transactionId ? [`Transaction ID: ${p.transactionId}`] : []),
+          ...(p.transactionId
+            ? [`${paymentReferenceLabel(p.paymentMethodType)}: ${p.transactionId}`]
+            : []),
         ]
       : []),
     '',
