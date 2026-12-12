@@ -164,6 +164,7 @@ export function buildAdminOrderEmailPayload(
     shippingCharge: order.shippingCharge ?? 0,
     total: order.total ?? 0,
     paymentMethodName: snapshot?.methodName ?? null,
+    paymentMethodType: snapshot?.methodType ?? null,
     advanceRequired: terms.advanceRequired,
     advancePercent: snapshot?.advancePercent ?? 0,
     advanceAmount: terms.advanceAmount,

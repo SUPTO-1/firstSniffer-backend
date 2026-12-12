@@ -171,7 +171,12 @@ function validationMessages(body: { errors?: unknown }): string {
 }
 
 describe('POST /api/reviews — a global review with no customer', () => {
-  it('creates a COMMENT-ONLY global review with no customer', async () => {
+  it('REFUSES a COMMENT-ONLY global review — a photo is required', async () => {
+    /**
+     * A global review is PHOTO-ONLY. The landing-page card shows the
+     * photo and nothing else, so a comment with no photo cannot be
+     * displayed at all.
+     */
     const res = await request(app)
       .post('/api/reviews')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -183,11 +188,9 @@ describe('POST /api/reviews — a global review with no customer', () => {
           images: [],
         })
       )
-      .expect(201);
+      .expect(400);
 
-    expect(res.body?.data?.kind).toBe('global');
-    expect(res.body?.data?.customer).toBeNull();
-    expect(res.body?.data?.comment).toContain('very helpful');
+    expect(validationMessages(res.body)).toMatch(/photo is required/i);
   });
 
   it('creates an IMAGE-ONLY global review with no customer', async () => {
@@ -222,7 +225,7 @@ describe('POST /api/reviews — a global review with no customer', () => {
       )
       .expect(400);
 
-    expect(validationMessages(res.body)).toMatch(/comment, a photo, or both/i);
+    expect(validationMessages(res.body)).toMatch(/photo is required/i);
   });
 
   it('allows MORE THAN ONE customerless global review', async () => {
@@ -291,7 +294,7 @@ describe('POST /api/reviews — a product review', () => {
 });
 
 describe('PUT /api/reviews/:id — the empty-card rule', () => {
-  it('REFUSES to clear BOTH the comment and the photos', async () => {
+  it('REFUSES to clear the photos', async () => {
     const created = await request(app)
       .post('/api/reviews')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -305,6 +308,9 @@ describe('PUT /api/reviews/:id — the empty-card rule', () => {
      * `findOneAndUpdate` — `runValidators: true` only runs the per-path
      * validators. So the rule has to be enforced in the service, or an
      * admin could empty the card.
+     *
+     * A global review is PHOTO-ONLY, so removing the photos is the thing
+     * that empties the card — the comment can go, the photo cannot.
      */
     const res = await request(app)
       .put(`/api/reviews/${id}`)
@@ -312,7 +318,7 @@ describe('PUT /api/reviews/:id — the empty-card rule', () => {
       .send({ comment: '', images: [] })
       .expect(400);
 
-    expect(String(res.body?.message ?? '')).toMatch(/comment, a photo, or both/i);
+    expect(String(res.body?.message ?? '')).toMatch(/photo is required/i);
   });
 
   it('ALLOWS clearing the comment when the photos remain', async () => {

@@ -106,9 +106,49 @@ export async function disconnectTestDb(): Promise<void> {
   }
 }
 
+/**
+ * Wipes the test database between tests.
+ *
+ * WHY THIS LISTS THE COLLECTIONS INSTEAD OF USING `mongoose.connection.collections`
+ * ---------------------------------------------------------------------------
+ * `mongoose.connection.collections` only holds the collections mongoose has
+ * ALREADY loaded. A collection that first appears when a test writes to it
+ * (the announcements collection, for instance) is not in that map yet, so a
+ * wipe built on that map would miss it entirely.
+ *
+ * Listing the collections straight from the server covers every one of them,
+ * loaded or not.
+ *
+ * WHY IT DELETES DOCUMENTS INSTEAD OF DROPPING THE DATABASE
+ * ----------------------------------------------------------
+ * `dropDatabase()` takes the indexes with it, and mongoose only syncs the
+ * models' declared indexes at CONNECT time (`autoIndex`). Re-syncing them
+ * after a drop is racy — the drop can still be in flight on the server when
+ * `syncIndexes()` runs, and the index build then fails with
+ * "caused by :: dropDatabase command". Deleting the documents keeps every
+ * index exactly as it was, so the unique indexes the suite depends on (the
+ * users' `email_1`, the reviews' `dedupeKey_1`) survive the wipe.
+ *
+ * THE LEFTOVER ROW
+ * ----------------
+ * The wipe runs at the START of a test, never at the END of a file, so
+ * whatever the previous test file seeded is still in the database when the
+ * next file's `beforeAll` runs. Every test file seeds the same
+ * `admin@example.com`, so a file that seeds its admin in `beforeAll` would
+ * collide with the previous file's admin row on the unique `email_1` index
+ * (E11000) — and only when it did not happen to run first. That is why the
+ * seed belongs in `beforeEach`, after the wipe.
+ */
 export async function clearTestDb(): Promise<void> {
-  const { collections } = mongoose.connection;
-  await Promise.all(Object.values(collections).map((c) => c.deleteMany({})));
+  const db = mongoose.connection.db;
+  if (!db) return;
+
+  const collections = await db.listCollections({}, { nameOnly: true }).toArray();
+  if (collections.length === 0) return;
+
+  await Promise.all(
+    collections.map((c) => db.collection(c.name).deleteMany({}))
+  );
 }
 
 // ---------------------------------------------------------------------------

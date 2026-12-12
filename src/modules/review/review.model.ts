@@ -175,19 +175,18 @@ ReviewSchema.pre('validate', function (next) {
   }
 
   /**
-   * A GLOBAL review must carry SOMETHING to show: a comment, a photo, or
-   * both. An empty card is not a review.
+   * A GLOBAL review must carry a PHOTO — that is what the landing-page
+   * card shows. The title and comment are optional extras on top of it.
    *
    * ⚠️ This hook does NOT run on `findOneAndUpdate` — `runValidators: true`
    * only runs the per-path validators, not document middleware. The
    * update path therefore has its own guard in the service.
    */
   if (kind === 'global') {
-    const comment = String(this.comment ?? '').trim();
     const images = (this.images ?? []) as { url?: string; fileId?: string }[];
     const hasImage = images.some((i) => i && (i.url || i.fileId));
-    if (!comment && !hasImage) {
-      return next(new Error('Add a comment, a photo, or both'));
+    if (!hasImage) {
+      return next(new Error('A photo is required'));
     }
   }
 

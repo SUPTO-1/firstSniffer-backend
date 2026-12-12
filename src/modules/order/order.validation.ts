@@ -221,13 +221,21 @@ export const createOrderSchema = z
     notes: z.string().trim().max(1000).optional(),
     /* Payment evidence supplied by the customer at checkout (bKash /
      * Nagad sender number + TrxID). Optional because the storefront
-     * collects them but COD orders never have them. */
+     * collects them but COD orders never have them.
+     *
+     * `senderMobile` is optional because a BANK TRANSFER has no sender
+     * mobile — the money moves from a bank account and the customer gives
+     * the bank's reference number alone, which rides in `transactionId`.
+     * The backend only flips the order to `pending_verification` on the
+     * strength of that value, so a bank order verifies exactly as well
+     * without a mobile. */
     paymentDetails: z
       .object({
         senderMobile: z
           .string()
           .trim()
-          .regex(BD_MOBILE_REGEX, 'Enter a valid Bangladeshi mobile (e.g. 01712345678)'),
+          .regex(BD_MOBILE_REGEX, 'Enter a valid Bangladeshi mobile (e.g. 01712345678)')
+          .optional(),
         transactionId: z.string().trim().min(6).max(120),
       })
       .strict()

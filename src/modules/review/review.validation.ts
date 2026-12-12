@@ -122,15 +122,15 @@ export const createReviewSchema = z
       return;
     }
 
-    /* A GLOBAL review: at least one of a comment or a photo. */
-    const hasComment = !!val.comment && val.comment.trim().length > 0;
+    /* A GLOBAL review is a PHOTO. The title and comment are optional
+     * extras — the image is what the card shows. */
     const hasImage =
       !!val.images && val.images.some((i) => i.url.length > 0 || i.fileId.length > 0);
-    if (!hasComment && !hasImage) {
+    if (!hasImage) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'Add a comment, a photo, or both',
-        path: [],
+        message: 'A photo is required',
+        path: ['images'],
       });
     }
   });
@@ -165,14 +165,13 @@ export const updateReviewSchema = z
   })
   .strict()
   .superRefine((val, ctx) => {
-    const hasComment = !!val.comment && val.comment.trim().length > 0;
     const hasImage =
       !!val.images && val.images.some((i) => i.url.length > 0 || i.fileId.length > 0);
-    if (val.kind === 'global' && !hasComment && !hasImage) {
+    if (val.kind === 'global' && !hasImage) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'Add a comment, a photo, or both',
-        path: [],
+        message: 'A photo is required',
+        path: ['images'],
       });
     }
   });
