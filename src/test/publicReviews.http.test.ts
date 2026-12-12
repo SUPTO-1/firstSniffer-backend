@@ -508,6 +508,134 @@ describe('GET /api/public/reviews?kind=global — the landing-page grid', () => 
   });
 });
 
+/**
+ * THE PAGINATION ENVELOPE.
+ *
+ * The landing-page grid caps itself at 24 cards, so the global reviews
+ * past that point were reachable NOWHERE — the `/reviews` page lists the
+ * PRODUCT reviews only. The "view all" page needs to walk through them.
+ *
+ * `?page` and `?limit` are OPTIONAL: without them the response is the
+ * exact flat array it always was, so every existing caller is untouched.
+ * With them the counts ride alongside in `meta` — `data` stays a flat
+ * array, so a client that already parses it does not have to change.
+ */
+describe('GET /api/public/reviews — pagination', () => {
+  it('returns the WHOLE set with no meta when no page is asked for', async () => {
+    await makeGlobalReview({ customer: null });
+    await makeGlobalReview({ customer: null });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global')
+      .expect(200);
+
+    expect(res.body.data as PublicReviewRow[]).toHaveLength(2);
+    /* No `meta` — the legacy flat-array contract is untouched. */
+    expect(res.body.meta).toBeUndefined();
+  });
+
+  it('walks through the global reviews one page at a time', async () => {
+    /**
+     * Five photos, three to a page — two pages, and the last one holds
+     * the remaining two.
+     */
+    for (let i = 0; i < 5; i++) {
+      await makeGlobalReview({ customer: null });
+    }
+
+    const page1 = await request(app)
+      .get('/api/public/reviews?kind=global&page=1&limit=3')
+      .expect(200);
+
+    expect(page1.body.data as PublicReviewRow[]).toHaveLength(3);
+    expect(page1.body.meta).toMatchObject({
+      page: 1,
+      limit: 3,
+      total: 5,
+      totalPages: 2,
+    });
+
+    const page2 = await request(app)
+      .get('/api/public/reviews?kind=global&page=2&limit=3')
+      .expect(200);
+
+    expect(page2.body.data as PublicReviewRow[]).toHaveLength(2);
+    expect(page2.body.meta).toMatchObject({ page: 2, total: 5, totalPages: 2 });
+
+    /* The two pages must not overlap — the same photo on both would mean
+       the skip is broken and the shopper sees a duplicate. */
+    const ids1 = (page1.body.data as PublicReviewRow[]).map((r) => r.id);
+    const ids2 = (page2.body.data as PublicReviewRow[]).map((r) => r.id);
+    expect(ids1.filter((id) => ids2.includes(id))).toHaveLength(0);
+  });
+
+  it('reports an HONEST total — a photo-less row is not counted', async () => {
+    /**
+     * A legacy row with no photo is dropped by the query. If the count
+     * were computed before that drop, the total would promise a page
+     * that renders nothing.
+     */
+    await makeGlobalReview({ customer: null });
+    await Review.collection.insertOne({
+      kind: 'global',
+      rating: 5,
+      title: 'No photo',
+      comment: 'Legacy row with no picture',
+      images: [],
+      status: 'approved',
+      isActive: true,
+      dedupeKey: `g:anon:nophoto-${Date.now()}`,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global&page=1&limit=12')
+      .expect(200);
+
+    expect(res.body.data as PublicReviewRow[]).toHaveLength(1);
+    expect(res.body.meta).toMatchObject({ total: 1, totalPages: 1 });
+  });
+
+  it('reports an empty page past the end without lying about the total', async () => {
+    await makeGlobalReview({ customer: null });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global&page=9&limit=12')
+      .expect(200);
+
+    expect(res.body.data as PublicReviewRow[]).toHaveLength(0);
+    expect(res.body.meta).toMatchObject({ page: 9, total: 1, totalPages: 1 });
+  });
+
+  it('does NOT count a product review whose product is GONE', async () => {
+    /**
+     * The orphan-drop happens AFTER the query, so the raw count would
+     * include the row and promise a page that renders nothing.
+     */
+    await makeReview({ product: productId });
+    await makeReview({ product: otherProductId });
+    await Product.findByIdAndDelete(otherProductId);
+
+    const res = await request(app)
+      .get('/api/public/reviews?page=1&limit=12')
+      .expect(200);
+
+    expect(res.body.data as PublicReviewRow[]).toHaveLength(1);
+    expect(res.body.meta).toMatchObject({ total: 1, totalPages: 1 });
+  });
+
+  it('falls back to sane values for a nonsense page or limit', async () => {
+    await makeGlobalReview({ customer: null });
+
+    const res = await request(app)
+      .get('/api/public/reviews?kind=global&page=-3&limit=0')
+      .expect(200);
+
+    expect(res.body.meta).toMatchObject({ page: 1, limit: 12 });
+  });
+});
+
 describe('toPublicReview — a customerless global review', () => {
   it('does NOT throw and returns a null customer', async () => {
     const doc = await makeGlobalReview({ customer: null });
