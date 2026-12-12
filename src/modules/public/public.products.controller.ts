@@ -76,7 +76,12 @@ function pickPublicFlag(raw: unknown): PublicProductFlag | null {
     : null;
 }
 
-function parsePositiveInt(raw: unknown, fallback: number, max = 100): number {
+/**
+ * Reads a positive integer out of a query param.
+ *
+ * Shared with the reviews endpoint, which paginates the same way.
+ */
+export function parsePositiveInt(raw: unknown, fallback: number, max = 100): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return fallback;
   return Math.min(max, Math.floor(n));

@@ -4,6 +4,17 @@ import { Product } from '../product/product.model';
 import { User } from '../user/user.model';
 import { sendResponse } from '../../utils/sendResponse';
 import { asyncHandler } from '../../utils/asyncHandler';
+import { parsePositiveInt } from './public.products.controller';
+
+/**
+ * The ceiling for the LEGACY flat-array response.
+ *
+ * Before the endpoint could paginate it returned every matching review in
+ * one array, capped at 200. A caller that asks for no page still gets that
+ * exact behaviour — the storefront's landing grid has always relied on
+ * receiving the whole set.
+ */
+const LEGACY_FLAT_LIMIT = 200;
 
 /**
  * GET /api/public/reviews
@@ -37,6 +48,33 @@ export const listPublicReviews = asyncHandler(
      */
     const kind = String(q.kind ?? 'product').trim() === 'global' ? 'global' : 'product';
 
+    /**
+     * PAGINATION.
+     *
+     * The endpoint used to return every matching review in one flat array
+     * (capped at 200). That was fine for a landing-page grid, but the
+     * "view all" page needs to walk through them — and shipping every row
+     * to do it means a heavy payload for a page that only shows a slice.
+     *
+     * `page` and `limit` are OPTIONAL, and this is the important part:
+     * when NEITHER is supplied the response is EXACTLY what it always
+     * was — a flat array of up to 200 rows, no `meta`. Every existing
+     * caller (the landing grid, the product carousel) is untouched, and
+     * nothing that relied on the old 200-row ceiling loses rows.
+     *
+     * When they ARE supplied, the query is paginated and the counts ride
+     * alongside in `meta` — `data` stays a flat array, so the shape a
+     * client already parses does not change.
+     */
+    const wantsPagination =
+      q.page !== undefined || q.limit !== undefined;
+
+    const page = parsePositiveInt(q.page, 1);
+    const limit = wantsPagination
+      ? parsePositiveInt(q.limit, 12, 100)
+      : LEGACY_FLAT_LIMIT;
+    const skip = (page - 1) * limit;
+
     // A review needs a product to be shown on. Products that are inactive or
     // soft-deleted are excluded so a review never links to a dead page.
     const filter: Record<string, unknown> = {
@@ -46,14 +84,49 @@ export const listPublicReviews = asyncHandler(
     };
     if (productId && kind === 'product') filter.product = productId;
 
+    /**
+     * A GLOBAL review is PHOTO-ONLY, so one with no photo is dropped — it
+     * would render as an empty card.
+     *
+     * The check is in the QUERY, not in the mapping below, so the total
+     * count matches the rows actually served. A legacy or hand-edited row
+     * without a photo must not inflate the page count and leave a page
+     * that renders nothing.
+     */
+    if (kind === 'global') {
+      filter.images = {
+        $elemMatch: { $or: [{ url: { $ne: '' } }, { fileId: { $ne: '' } }] },
+      };
+    }
+
     const rows = await Review.find(filter)
       .sort({ createdAt: -1, _id: -1 })
-      .limit(200)
+      .skip(skip)
+      .limit(limit)
       .lean()
       .exec();
 
     if (rows.length === 0) {
-      return sendResponse(res, { message: 'Reviews fetched', data: [] });
+      /**
+       * An empty page still has to report an honest total: if every review
+       * on this page was dropped because its product is gone, the raw
+       * count would promise pages that render nothing.
+       */
+      if (!wantsPagination) {
+        return sendResponse(res, { message: 'Reviews fetched', data: [] });
+      }
+
+      const servedTotal = await countServableReviews(filter, kind, productId);
+      return sendResponse(res, {
+        message: 'Reviews fetched',
+        data: [],
+        meta: {
+          page,
+          limit,
+          total: servedTotal,
+          totalPages: servedTotal === 0 ? 0 : Math.ceil(servedTotal / limit),
+        },
+      });
     }
 
     /**
@@ -104,6 +177,21 @@ export const listPublicReviews = asyncHandler(
         ];
       })
     );
+
+    /**
+     * THE TOTAL, WHEN SOME ROWS ARE DROPPED.
+     *
+     * A PRODUCT review whose product has been deleted or deactivated is
+     * dropped rather than shown as an orphan card. That drop happens
+     * after the query, so the raw count would include those rows and the
+     * page count would promise pages that render nothing.
+     *
+     * Only computed when the caller asked for pagination — the flat-array
+     * callers do not need the counts, and the count query is not free.
+     */
+    const servedTotal = wantsPagination
+      ? await countServableReviews(filter, kind, productId)
+      : 0;
 
     /**
      * Batch-load the authors' display names. The customer chose to sign in
@@ -193,6 +281,70 @@ export const listPublicReviews = asyncHandler(
       })
       .filter((r): r is NonNullable<typeof r> => r !== null);
 
-    return sendResponse(res, { message: 'Reviews fetched', data });
+    return sendResponse(res, {
+      message: 'Reviews fetched',
+      data,
+      /**
+       * The pagination envelope. `data` stays a flat array, so a client
+       * that already parses it does not have to change — the counts ride
+       * alongside in `meta`.
+       *
+       * It is ABSENT when the caller did not ask for a page — the flat
+       * array is the whole contract for those callers.
+       */
+      ...(wantsPagination
+        ? {
+            meta: {
+              page,
+              limit,
+              total: servedTotal,
+              totalPages:
+                servedTotal === 0 ? 0 : Math.ceil(servedTotal / limit),
+            },
+          }
+        : {}),
+    });
   }
 );
+
+/**
+ * How many reviews this filter ACTUALLY serves.
+ *
+ * A PRODUCT review whose product has been deleted or deactivated is
+ * dropped rather than shown as an orphan card, and that drop happens
+ * after the query — so the raw count would include those rows and the
+ * page count would promise pages that render nothing.
+ *
+ * So the count is recomputed against the LIVE products — every live
+ * product that has a review matching the filter, not just the ones on
+ * the page being served. One extra query, but it runs once per request
+ * and the alternative is a pagination count that lies.
+ *
+ * A GLOBAL review has no product, and its own drop rule (no photo) is
+ * already IN the query filter, so the raw count is correct for it.
+ */
+async function countServableReviews(
+  filter: Record<string, unknown>,
+  kind: 'product' | 'global',
+  productId: string
+): Promise<number> {
+  if (kind === 'global') {
+    return Review.countDocuments(filter).exec();
+  }
+
+  const liveIds = await Product.find({
+    ...(productId ? { _id: productId } : {}),
+    isActive: true,
+    deletedAt: null,
+  })
+    .select('_id')
+    .lean()
+    .exec();
+
+  if (liveIds.length === 0) return 0;
+
+  return Review.countDocuments({
+    ...filter,
+    product: { $in: liveIds.map((p) => p._id) },
+  }).exec();
+}
